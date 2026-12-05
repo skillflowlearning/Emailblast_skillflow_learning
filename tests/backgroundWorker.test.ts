@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { FileWorkspaceStore, packWorkspace } from '../lib/server/store';
-import { BackgroundWorker } from '../lib/server/worker';
+import { BackgroundWorker, clearStaleHealthJobs } from '../lib/server/worker';
 import { createCampaign, campaignState, controlCampaign } from '../lib/server/campaigns';
 import { emptyWorkspace } from '../lib/server/model';
 import { recalculateDue } from '../lib/server/schedule';
@@ -307,5 +307,53 @@ test('Phase 5: expired cooldown triggers automatic recovery probe, restores at r
     assert.equal(ws.mailboxes[0].dailyCap, 8);
     assert.equal(ws.mailboxes[0].healthFlaggedAt, undefined);
     assert.equal(ws.mailboxes[0].cooldownUntil, undefined);
+  });
+});
+
+test('stale health probes older than 10 minutes are automatically marked failed and manual clear resets mailbox health', async () => {
+  await fixture(async (store) => {
+    const now = Date.now();
+    const elevenMinutesAgo = now - 11 * 60 * 1000;
+    await store.transact('owner', (ws) => {
+      ws.domains.push({ id: 'd1', name: 'example.org', registeredDomain: 'example.org', verificationToken: 't', dkimSelector: 'google', dailyBudget: 90, status: 'active', flaggedMailboxCount: 0 });
+      ws.connections.push({ id: 'c1', email: 'sender@example.org', role: 'sender', refreshToken: 'enc', scopes: [], connectedAt: now });
+      ws.connections.push({ id: 's1', email: 'seed@example.org', role: 'seed', refreshToken: 'enc', scopes: [], connectedAt: now });
+      ws.mailboxes.push({
+        id: 'sender', email: 'sender@example.org', connectionId: 'c1', displayName: 'Sender', domainId: 'd1',
+        dailyCap: 20, sentToday: 0, totalSent: 0, bouncesCount: 0, bounceRate: 0, recentSeedPlacements: [],
+        assignedRecipientCount: 0, status: 'paused', health: { status: 'checking', stage: 'waiting_for_seed', queuedAt: elevenMinutesAgo },
+      });
+      ws.healthJobs.push({
+        id: 'stale-1', mailboxId: 'sender', seedEmail: 'seed@example.org', token: 'tok-stale',
+        dueAt: elevenMinutesAgo, queuedAt: elevenMinutesAgo, attempts: 0, status: 'queued', stage: 'queued',
+      });
+      recalculateDue(ws, now);
+    });
+
+    // Worker processOwner clears the >10m stale job instead of sending it and resets mailbox to unchecked
+    let sends = 0;
+    const worker = new BackgroundWorker(store, undefined, {
+      provider: { async sendEmail() { sends++; return { success: true, messageId: 'should-not-send' }; } },
+      checker: { async checkSeedPlacement() { throw new Error('should-not-check'); } },
+    });
+    await worker.processOwner('owner');
+    assert.equal(sends, 0);
+    let ws = await store.read('owner');
+    assert.equal(ws.healthJobs[0].status, 'failed');
+    assert.match(ws.healthJobs[0].error || '', /10 minutes/i);
+    assert.equal(ws.mailboxes[0].health?.status, 'unchecked');
+
+    // Manual clear ("Clear stuck probe") clears even a fresh <10m pending job
+    await store.transact('owner', (w) => {
+      w.healthJobs.push({ id: 'fresh-stuck', mailboxId: 'sender', seedEmail: 'seed@example.org', token: 'tok-2', dueAt: now, queuedAt: now, attempts: 0, status: 'waiting', stage: 'waiting_for_seed' });
+      w.mailboxes[0].health = { status: 'checking', stage: 'waiting_for_seed', queuedAt: now };
+      clearStaleHealthJobs(w, now, 'sender', true);
+    });
+    ws = await store.read('owner');
+    assert.equal(ws.healthJobs[1].status, 'failed');
+    assert.equal(ws.healthJobs[1].error, 'stale job cleared');
+    assert.equal(ws.mailboxes[0].health?.status, 'unchecked');
+    assert.equal(ws.connections.length, 2);
+    assert.equal(ws.domains.length, 1);
   });
 });

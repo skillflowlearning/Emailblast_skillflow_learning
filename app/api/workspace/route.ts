@@ -9,13 +9,25 @@ import { enqueueOwner } from '@/lib/server/queue';
 import { recalculateDue } from '@/lib/server/schedule';
 import { failure } from '@/lib/server/responses';
 import { reconcileDeliveries } from '@/lib/server/recovery';
-import { BackgroundWorker } from '@/lib/server/worker';
+import { BackgroundWorker, clearStaleHealthJobs } from '@/lib/server/worker';
 import { BLAST_CONFIG } from '@/lib/config/blastConfig';
 export const runtime = 'nodejs';
 export const maxDuration = 30;
 export async function GET(request: NextRequest) {
   try {
-    const owner = await requireOwner(request); const workspace = await workspaceStore().read(owner);
+    const owner = await requireOwner(request);
+    const store = workspaceStore();
+    let workspace = await store.read(owner);
+    const now = Date.now();
+    const hasStale = workspace.healthJobs.some((job) => {
+      if (!['queued', 'sending', 'waiting'].includes(job.status)) return false;
+      const refAt = job.checkedAt || job.waitingForSeedAt || job.sentAt || job.queuedAt || job.dueAt || 0;
+      return now - refAt > BLAST_CONFIG.STALE_HEALTH_PROBE_MS;
+    });
+    if (hasStale) {
+      await store.transact(owner, (ws) => { clearStaleHealthJobs(ws, Date.now()); });
+      workspace = await store.read(owner);
+    }
     return NextResponse.json({ ...publicWorkspace(workspace), setup: { storage: localMode() ? 'local' : 'firestore', googleConfigured: googleConfigured(),
       liveEnabled: process.env.BLAST_PROVIDER_MODE === 'live', queueConfigured: Boolean(process.env.BLAST_TASKS_QUEUE), localWorker: localMode() } });
   } catch (error) { return failure(error); }
@@ -62,6 +74,8 @@ export async function POST(request: NextRequest) {
         if (Math.max(mailbox.cooldownUntil || 0, domain.cooldownUntil || 0) > Date.now()) throw new Error('Wait for mailbox/domain cooldown before a recovery test.');
         if (Object.values(workspace.attempts).some((attempt) => attempt.mailboxId === mailbox.id && ['unknown', 'dispatching'].includes(attempt.status))) throw new Error('An uncertain delivery needs review before a new health test.');
         const now = Date.now();
+        // Automatically mark any health job older than 10 minutes without a result as failed/stale.
+        clearStaleHealthJobs(workspace, now, mailbox.id, false);
         // Supersede any stale un-sent queued jobs or already-checked waiting jobs so the user is never stuck.
         for (const existing of workspace.healthJobs) {
           if (existing.mailboxId !== mailbox.id) continue;
@@ -94,6 +108,9 @@ export async function POST(request: NextRequest) {
         const job = [...workspace.healthJobs].reverse().find((item) => item.mailboxId === mailbox.id && Boolean(item.sentAt || item.gmailMessageId || item.status === 'waiting'));
         if (!job) throw new Error('No sent probe exists for this mailbox yet. Click Send health probe first.');
         recheckJobId = job.id;
+      } else if (body.action === 'clear-health') {
+        const mailbox = workspace.mailboxes.find((m) => m.id === body.id); if (!mailbox) throw new Error('Mailbox not found.');
+        clearStaleHealthJobs(workspace, Date.now(), mailbox.id, true);
       } else if (body.action === 'mailbox-status') {
         const mailbox = workspace.mailboxes.find((m) => m.id === body.id); if (!mailbox) throw new Error('Mailbox not found.');
         const domain = workspace.domains.find((d) => d.id === mailbox.domainId);

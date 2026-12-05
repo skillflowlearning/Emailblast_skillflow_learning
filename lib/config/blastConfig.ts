@@ -19,6 +19,7 @@ export const BLAST_CONFIG = {
 
   // Server Worker & Idempotency Leases
   LEASE_TIMEOUT_MS: 60 * 1000, // 60-second lease to prevent double sends
+  STALE_HEALTH_PROBE_MS: 10 * 60 * 1000, // 10 minutes without result -> treat health probe as stale
   MAX_SOFT_BOUNCE_RETRIES: 2, // Retry 4.x.x soft bounces at most twice
   MAX_TRANSIENT_SEND_RETRIES: 3, // Retries for transient 5xx/network send errors (never after ambiguous dispatch)
   RETRY_BACKOFF_BASE_MS: 2000, // Exponential backoff base (2s, 4s, 8s...)

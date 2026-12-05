@@ -12,6 +12,51 @@ import { BLAST_CONFIG } from '../config/blastConfig';
 
 const LEASE_MS = 5 * 60000;
 const blocked = (message: string) => Object.assign(new Error(message), { deliveryNotStarted: true });
+
+export function clearStaleHealthJobs(
+  workspace: Workspace,
+  now = Date.now(),
+  mailboxId?: string,
+  force = false,
+): { clearedIds: string[]; affectedMailboxes: string[] } {
+  const clearedIds: string[] = [];
+  const affected = new Set<string>();
+  for (const job of workspace.healthJobs) {
+    if (mailboxId && job.mailboxId !== mailboxId) continue;
+    if (!['queued', 'sending', 'waiting'].includes(job.status)) continue;
+    const referenceAt = job.checkedAt || job.waitingForSeedAt || job.sentAt || job.queuedAt || job.dueAt || 0;
+    const ageMs = now - referenceAt;
+    if (!force && ageMs <= BLAST_CONFIG.STALE_HEALTH_PROBE_MS) continue;
+    const reason = force
+      ? 'stale job cleared'
+      : `Stale health probe timed out after ${Math.round(BLAST_CONFIG.STALE_HEALTH_PROBE_MS / 60000)} minutes without a result`;
+    job.status = 'failed';
+    job.stage = 'failed';
+    job.failedAt = now;
+    job.error = reason;
+    job.history = [...(job.history || []), { stage: 'failed', at: now, detail: reason }];
+    clearedIds.push(job.id);
+    affected.add(job.mailboxId);
+  }
+  for (const mbx of workspace.mailboxes) {
+    if (mailboxId && mbx.id !== mailboxId) continue;
+    const pendingHealth =
+      mbx.health?.status === 'checking' ||
+      ['queued', 'sent', 'waiting_for_seed', 'not_found'].includes(mbx.health?.stage || '');
+    if (affected.has(mbx.id) || (force && pendingHealth)) {
+      mbx.health = {
+        status: 'unchecked',
+        detail: clearedIds.length
+          ? 'Previous stale health probe cleared; run a new probe.'
+          : 'Health probe cleared; run a new probe.',
+      };
+      affected.add(mbx.id);
+    }
+  }
+  if (clearedIds.length || affected.size) recalculateDue(workspace, now);
+  return { clearedIds, affectedMailboxes: [...affected] };
+}
+
 export function recoverAbandonedAttempts(workspace: Workspace, now: number) {
   for (const attempt of Object.values(workspace.attempts)) if (attempt.status === 'dispatching') {
     attempt.status = 'unknown';
@@ -46,6 +91,7 @@ export class BackgroundWorker {
     const claimed = await this.store.transact(owner, (workspace) => {
       if (workspace.killSwitch || (workspace.lease && workspace.lease.until > now) || workspace.nextDueAt > now) return false;
       recoverAbandonedAttempts(workspace, now);
+      clearStaleHealthJobs(workspace, now);
       workspace.lease = { token: leaseToken, until: now + LEASE_MS }; workspace.workerHeartbeat = now;
       workspace.nextDueAt = now + LEASE_MS;
       return true;

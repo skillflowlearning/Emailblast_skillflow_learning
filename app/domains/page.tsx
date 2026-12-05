@@ -92,6 +92,8 @@ export default function DomainsPage() {
         } else {
           setNotice('Seed recheck completed.');
         }
+      } else if (body.action === 'clear-health') {
+        setNotice('Stuck probe cleared. You can send a new health probe now.');
       } else {
         setNotice('Saved.');
       }
@@ -164,6 +166,7 @@ export default function DomainsPage() {
         const gmailMessageId = mailbox.health?.gmailMessageId || latestJob?.gmailMessageId;
         const seedMessageId = mailbox.health?.seedMessageId || latestJob?.seedMessageId;
         const seedEmail = mailbox.health?.seedEmail || latestJob?.seedEmail;
+        const isStuck = ['queued', 'sending', 'waiting'].includes(latestJob?.status || '') || mailbox.health?.status === 'checking';
         return (
           <div key={mailbox.id} className="p-4 border rounded-xl space-y-3">
             <div className="flex flex-wrap gap-2 items-center">
@@ -212,6 +215,9 @@ export default function DomainsPage() {
             <div className="flex gap-2 flex-wrap">
               <Button size="sm" variant="outline" disabled={busy} onClick={() => action({ action: 'health', id: mailbox.id })}>Send health probe</Button>
               <Button size="sm" variant="outline" disabled={busy || !hasSentProbe} onClick={() => action({ action: 'recheck-health', id: mailbox.id })}>Recheck result</Button>
+              {isStuck && (
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => action({ action: 'clear-health', id: mailbox.id })}>Clear stuck probe</Button>
+              )}
               <Button size="sm" disabled={busy || !canActivate} onClick={() => action({ action: 'mailbox-status', id: mailbox.id, status: 'active' })}>Activate</Button>
               <Button size="sm" variant="outline" disabled={busy || !canActivate} onClick={() => action({ action: 'mailbox-status', id: mailbox.id, status: 'spare' })}>Keep as spare</Button>
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => action({ action: 'mailbox-status', id: mailbox.id, status: 'paused' })}>Pause</Button>
