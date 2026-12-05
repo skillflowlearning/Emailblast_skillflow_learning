@@ -20,17 +20,29 @@ export const BLAST_CONFIG = {
   // Server Worker & Idempotency Leases
   LEASE_TIMEOUT_MS: 60 * 1000, // 60-second lease to prevent double sends
   MAX_SOFT_BOUNCE_RETRIES: 2, // Retry 4.x.x soft bounces at most twice
+  MAX_TRANSIENT_SEND_RETRIES: 3, // Retries for transient 5xx/network send errors (never after ambiguous dispatch)
+  RETRY_BACKOFF_BASE_MS: 2000, // Exponential backoff base (2s, 4s, 8s...)
 
   // Recipient Constraints
   MAX_RECIPIENTS: 10000,
   MAX_FILE_SIZE_BYTES: 5 * 1024 * 1024, // 5 MB
 
-  // Mailbox Capacity Rules
-  DEFAULT_MAILBOX_DAILY_CAP: 30,
-  HARD_MAX_MAILBOX_DAILY_CAP: 50, // Constant: UI and engine can NEVER exceed this
-  DEFAULT_RAMP_PERCENT: 15, // Optional ramp +10-20% per healthy day
-  MIN_RAMP_PERCENT: 10,
-  MAX_RAMP_PERCENT: 20,
+  // Mailbox Warm-Up & Capacity Rules
+  INITIAL_WARMUP_DAILY_CAP: 20, // New sender mailboxes start at 20 emails/day
+  DEFAULT_MAILBOX_DAILY_CAP: 20, // Default cap when provisioning/connecting a new mailbox
+  HARD_MAX_MAILBOX_DAILY_CAP: 50, // Hard ceiling: UI and engine can NEVER exceed this per mailbox
+  DEFAULT_RAMP_PERCENT: 25, // Gradual warm-up increase (+25% per healthy day)
+  MIN_RAMP_PERCENT: 10, // Minimum configurable daily ramp percentage
+  MAX_RAMP_PERCENT: 35, // Maximum configurable daily ramp percentage
+  WARMUP_MIN_HEALTHY_PLACEMENT_RATIO: 0.75, // At least 75% of recent seed checks must land in Inbox or Promotions
+  MAX_DAILY_COMPLAINTS: 0, // Any complaint / spam-opt-out blocks warm-up increase for that day
+
+  // Domain Daily Budget Auto-Adjustment Rules
+  DOMAIN_DAILY_BUDGET_DEFAULT: 90, // Initial domain daily budget
+  DOMAIN_DAILY_BUDGET_MIN: 20, // Floor for automatic downward budget adjustment
+  DOMAIN_DAILY_BUDGET_MAX: 150, // Ceiling for domain daily budget (auto & manual)
+  DOMAIN_BUDGET_RAMP_PERCENT: 25, // Auto-increase domain budget by 25% after healthy days
+  DOMAIN_BUDGET_REDUCE_PERCENT: 25, // Auto-reduce domain budget by 25% when a mailbox is flagged
 
   // Sending Window
   DEFAULT_SENDING_WINDOW: {
@@ -53,7 +65,7 @@ export const BLAST_CONFIG = {
   STALE_SIGNAL_RATIO_ALERT_THRESHOLD: 0.5, // If >50% mailboxes have delayed signal, pause campaign
 
   // Seed List Monitoring
-  SEED_INTERVAL: 11, // Every ~11th email goes to a seed address
+  SEED_INTERVAL: 11, // Send a periodic seed probe every ~11th email / between batches
   LIVE_SEEDS: (process.env.BLAST_SEED_EMAILS || '').split(',').map((email) => email.trim()).filter(Boolean),
   DEFAULT_SEEDS: [
     'seed.inbox1@inboxprobe.org',
@@ -65,21 +77,28 @@ export const BLAST_CONFIG = {
     'seed.inbox7@seedlab-audit.org',
   ],
 
-  // Auto Safety Rules Thresholds
-  // 1. Seed spam placement: 2 of last 3 in spam -> pause mailbox, domain 'watch'
+  // Auto Safety Rules Thresholds (Phase 3)
+  // 1. Seed spam placement: 2 of last 3 in spam -> pause mailbox (never the whole account), domain 'watch'
   SEED_SPAM_CHECK_WINDOW: 3,
   SEED_SPAM_FAIL_COUNT: 2,
 
   // 2. Domain-level degradation: 2 or more mailboxes flagged -> pause whole domain
   DOMAIN_FLAGGED_MAILBOXES_LIMIT: 2,
 
-  // 3. Bounce rate threshold: > 3% once at least 50 emails sent from that mailbox
+  // 3. Bounce & complaint thresholds: > 3% once at least 50 emails sent from that mailbox; >= 2 complaints
   BOUNCE_RATE_THRESHOLD_PERCENT: 3.0,
   BOUNCE_RATE_MIN_SENT_EMAILS: 50,
+  COMPLAINT_COUNT_PAUSE_THRESHOLD: 2,
 
-  // 4. Cooldown and gradual recovery
-  COOLDOWN_HOURS_DEFAULT: 48, // 48-72 hours
-  RESUME_DAILY_CAP_INITIAL: 8, // Resume at 5-10/day after cooldown
+  // 4. Rate-limit, auth, and repeated sending error auto-pause
+  PAUSE_ON_RATE_LIMIT_OR_AUTH_ERROR: true, // Immediate mailbox pause on Gmail 401/403/429/invalid_grant
+  REPEATED_SEND_ERRORS_THRESHOLD: 3, // Auto-pause mailbox after 3 consecutive sending errors
+
+  // 5. Cooldown and gradual recovery (Phase 5)
+  COOLDOWN_HOURS_DEFAULT: 24, // Default 24h cooldown for a paused mailbox
+  COOLDOWN_EXTEND_HOURS: 24, // Extend cooldown by 24h if automatic recovery probe fails
+  DOMAIN_COOLDOWN_HOURS: 72, // Cooldown when an entire domain is paused
+  RESUME_DAILY_CAP_INITIAL: 8, // Resume at reduced cap (8/day) after cooldown + passing recovery probe, then ramp up again
 
   // Default Demo Mailbox Fleet (3 domains x 3 mailboxes + 1 spare mailbox)
   DEFAULT_DOMAINS: [

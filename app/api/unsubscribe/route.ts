@@ -17,8 +17,19 @@ export async function POST(request: NextRequest) {
     const body = await request.json().catch(() => ({}));
     const data = await identity(request.nextUrl.searchParams.get('token') || body.token || '');
     await workspaceStore().transact(data.owner, (workspace) => {
-      workspace.suppression[data.email] = { reason: 'Recipient unsubscribed', at: Date.now() };
-      for (const saved of Object.values(workspace.campaigns)) for (const recipient of saved.state.recipients) if (recipient.email.toLowerCase() === data.email && recipient.status === 'pending') { recipient.status = 'skipped'; recipient.skipReason = 'Recipient unsubscribed'; }
+      const now = Date.now();
+      workspace.suppression[data.email] = { reason: 'Recipient unsubscribed', at: now };
+      for (const saved of Object.values(workspace.campaigns)) {
+        for (const recipient of saved.state.recipients) {
+          if (recipient.email.toLowerCase() === data.email) {
+            recipient.unsubscribedAt = recipient.unsubscribedAt || now;
+            if (recipient.status === 'pending') {
+              recipient.status = 'skipped';
+              recipient.skipReason = 'Recipient unsubscribed';
+            }
+          }
+        }
+      }
       recalculateDue(workspace);
     });
     return NextResponse.json({ success: true, message: 'Unsubscribed successfully.' });

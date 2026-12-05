@@ -168,19 +168,100 @@ export class BlastEngine {
     state.events = state.events.slice(0, 500);
   }
 
+  private isHealthyDayForRamp(m: BlastMailbox, state: EngineState): boolean {
+    if (m.status !== 'active' || m.backoffActive || m.signalCheckAt || m.sentToday <= 0) return false;
+    const sent = m.totalSent - (m.healthSentBaseline || 0);
+    const bounced = m.bouncesCount - (m.healthBounceBaseline || 0);
+    const overallBounceRate = sent > 0 ? (bounced / sent) * 100 : 0;
+    const todayBounceRate = m.sentToday > 0 ? ((m.bouncesToday || 0) / m.sentToday) * 100 : 0;
+    if (sent >= BLAST_CONFIG.BOUNCE_RATE_MIN_SENT_EMAILS && overallBounceRate > BLAST_CONFIG.BOUNCE_RATE_THRESHOLD_PERCENT) return false;
+    if ((m.bouncesToday || 0) > 0 && todayBounceRate > BLAST_CONFIG.BOUNCE_RATE_THRESHOLD_PERCENT) return false;
+    if ((m.complaintsToday || 0) > BLAST_CONFIG.MAX_DAILY_COMPLAINTS) return false;
+    if (m.recentSeedPlacements.length > 0) {
+      const healthyCount = m.recentSeedPlacements.filter((p) => p === 'inbox' || p === 'promotions').length;
+      if (healthyCount / m.recentSeedPlacements.length < BLAST_CONFIG.WARMUP_MIN_HEALTHY_PLACEMENT_RATIO) return false;
+      if (m.recentSeedPlacements[m.recentSeedPlacements.length - 1] === 'spam') return false;
+    } else if (!state.simulationMode && !m.healthPassedAt) {
+      return false;
+    }
+    return true;
+  }
+
   private resetDay(state: EngineState) {
     const date = localClock(this.now(), state.campaign.sendingWindow.timeZone || 'Asia/Kolkata').date;
+    const domainsRamped = new Set<string>();
     for (const m of state.mailboxes) {
+      const domain = state.domains.find((d) => d.id === m.domainId);
+      const domainCeiling = domain?.dailyBudget
+        ? Math.min(BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP, domain.dailyBudget)
+        : BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP;
       if (m.dailyResetDate && m.dailyResetDate !== date) {
-        if (m.status === 'active' && !m.backoffActive && !m.signalCheckAt && m.sentToday > 0 && state.campaign.enableRamp) {
-          const percent = Math.max(10, Math.min(20, state.campaign.rampPercent || 15));
-          m.dailyCap = Math.min(50, Math.floor(m.dailyCap * (1 + percent / 100)));
+        if (state.campaign.enableRamp && this.isHealthyDayForRamp(m, state)) {
+          const percent = Math.max(
+            BLAST_CONFIG.MIN_RAMP_PERCENT,
+            Math.min(BLAST_CONFIG.MAX_RAMP_PERCENT, m.rampPercent || state.campaign.rampPercent || BLAST_CONFIG.DEFAULT_RAMP_PERCENT),
+          );
+          const increased = Math.max(m.dailyCap + 1, Math.floor(m.dailyCap * (1 + percent / 100)));
+          const nextCap = Math.min(domainCeiling, increased);
+          if (nextCap > m.dailyCap) {
+            m.dailyCap = nextCap;
+            m.lastRampedDate = date;
+            domainsRamped.add(m.domainId);
+            this.event(state, 'Mailbox Warm-Up Ramped', `${m.email}: daily cap increased to ${m.dailyCap}/day (+${percent}% after healthy day).`, 'success', m);
+          }
         }
         m.sentToday = 0;
+        m.bouncesToday = 0;
+        m.complaintsToday = 0;
       }
       m.dailyResetDate = date;
-      m.dailyCap = Math.max(1, Math.min(50, m.dailyCap));
+      m.dailyCap = Math.max(1, Math.min(domainCeiling, m.dailyCap));
     }
+    for (const domain of state.domains) {
+      if (!domainsRamped.has(domain.id) || domain.autoAdjustBudget === false || typeof domain.dailyBudget !== 'number') continue;
+      const members = state.mailboxes.filter((m) => m.domainId === domain.id && m.status === 'active');
+      const anyBlocked = state.mailboxes.some((m) => m.domainId === domain.id && m.healthFlaggedAt !== undefined);
+      if (anyBlocked || !members.length) continue;
+      const maxBudget = Math.min(BLAST_CONFIG.DOMAIN_DAILY_BUDGET_MAX, domain.maxDailyBudget || BLAST_CONFIG.DOMAIN_DAILY_BUDGET_MAX);
+      const nextBudget = Math.min(maxBudget, Math.max(domain.dailyBudget, Math.ceil(domain.dailyBudget * (1 + BLAST_CONFIG.DOMAIN_BUDGET_RAMP_PERCENT / 100))));
+      if (nextBudget > domain.dailyBudget) {
+        domain.dailyBudget = nextBudget;
+        this.event(state, 'Domain Budget Auto-Adjusted', `${domain.name}: daily budget raised to ${domain.dailyBudget}/day within max ${maxBudget}.`, 'info');
+      }
+    }
+  }
+
+  private classifyMailError(err: unknown): 'auth' | 'rate_limit' | 'transient' {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (/(?:401|403|invalid_grant|unauthorized|authorization expired|reconnect this google|insufficientPermissions|token revoked)/i.test(msg)) {
+      return 'auth';
+    }
+    if (/(?:429|rateLimitExceeded|userRateLimitExceeded|quota|too many requests|rate limit)/i.test(msg)) {
+      return 'rate_limit';
+    }
+    return 'transient';
+  }
+
+  private pauseMailboxWithReason(
+    state: EngineState,
+    m: BlastMailbox,
+    title: string,
+    reason: string,
+    level: BlastEvent['level'] = 'warn',
+    flagHealth = true,
+  ) {
+    const now = this.now();
+    const cooldownUntil = now + BLAST_CONFIG.COOLDOWN_HOURS_DEFAULT * 3600000;
+    m.status = 'paused';
+    m.pausedAt = now;
+    m.pauseReason = reason;
+    if (flagHealth) m.healthFlaggedAt = now;
+    m.cooldownUntil = cooldownUntil;
+    m.batchSentCount = 0;
+    m.nextSendAt = undefined;
+    m.signalCheckAt = undefined;
+    m.pauseHistory = [...(m.pauseHistory || []), { at: now, reason, status: 'paused', cooldownUntil }].slice(-25);
+    this.event(state, title, `${m.email}: ${reason} (cooldown ${BLAST_CONFIG.COOLDOWN_HOURS_DEFAULT}h).`, level, m);
   }
 
   private enforceRules(state: EngineState): EngineState {
@@ -189,27 +270,39 @@ export class BlastEngine {
       const sent = m.totalSent - (m.healthSentBaseline || 0);
       const bounced = m.bouncesCount - (m.healthBounceBaseline || 0);
       m.bounceRate = sent > 0 ? Number((bounced / sent * 100).toFixed(2)) : 0;
-      const spam = m.recentSeedPlacements.slice(-3).filter((p) => p === 'spam').length >= 2;
-      const bounce = sent >= 50 && bounced / sent * 100 > 3;
-      if (m.status === 'active' && (spam || bounce)) {
-        m.status = 'paused';
-        m.healthFlaggedAt = this.now();
-        m.cooldownUntil = this.now() + BLAST_CONFIG.COOLDOWN_HOURS_DEFAULT * 3600000;
-        m.batchSentCount = 0;
-        m.nextSendAt = undefined;
-        this.event(state, spam ? 'Mailbox Paused (Spam Placement)' : 'Mailbox Paused (High Bounce Rate)',
-          `${m.email}: ${spam ? '2 of the last 3 seed results were spam' : `bounce rate ${m.bounceRate}% after ${sent} sends`}. Cooldown: 48 hours.`, 'warn', m);
+      const spam = m.recentSeedPlacements.slice(-BLAST_CONFIG.SEED_SPAM_CHECK_WINDOW).filter((p) => p === 'spam').length >= BLAST_CONFIG.SEED_SPAM_FAIL_COUNT;
+      const bounce = sent >= BLAST_CONFIG.BOUNCE_RATE_MIN_SENT_EMAILS && bounced / sent * 100 > BLAST_CONFIG.BOUNCE_RATE_THRESHOLD_PERCENT;
+      const complaints = (m.complaintsCount || 0) >= BLAST_CONFIG.COMPLAINT_COUNT_PAUSE_THRESHOLD;
+      if (m.status === 'active' && (spam || bounce || complaints)) {
+        const title = spam
+          ? 'Mailbox Paused (Spam Placement)'
+          : bounce
+            ? 'Mailbox Paused (High Bounce Rate)'
+            : 'Mailbox Paused (Complaints)';
+        const reason = spam
+          ? `${BLAST_CONFIG.SEED_SPAM_FAIL_COUNT} of the last ${BLAST_CONFIG.SEED_SPAM_CHECK_WINDOW} seed results landed in Spam`
+          : bounce
+            ? `Bounce rate ${m.bounceRate}% after ${sent} sends exceeded ${BLAST_CONFIG.BOUNCE_RATE_THRESHOLD_PERCENT}%`
+            : `${m.complaintsCount} complaints reached threshold (${BLAST_CONFIG.COMPLAINT_COUNT_PAUSE_THRESHOLD})`;
+        this.pauseMailboxWithReason(state, m, title, reason, 'warn', true);
+        const domain = state.domains.find((d) => d.id === m.domainId);
+        if (domain && domain.autoAdjustBudget !== false && typeof domain.dailyBudget === 'number') {
+          domain.dailyBudget = Math.max(
+            BLAST_CONFIG.DOMAIN_DAILY_BUDGET_MIN,
+            Math.floor(domain.dailyBudget * (1 - BLAST_CONFIG.DOMAIN_BUDGET_REDUCE_PERCENT / 100)),
+          );
+        }
         needsFailover = true;
       }
     }
     for (const domain of state.domains) {
       const members = state.mailboxes.filter((m) => m.domainId === domain.id);
       domain.flaggedMailboxCount = members.filter((m) => m.healthFlaggedAt !== undefined).length;
-      if (domain.flaggedMailboxCount >= 2 && domain.status !== 'paused') {
+      if (domain.flaggedMailboxCount >= BLAST_CONFIG.DOMAIN_FLAGGED_MAILBOXES_LIMIT && domain.status !== 'paused') {
         domain.status = 'paused';
         domain.pausedAt = this.now();
-        domain.cooldownUntil = this.now() + 72 * 3600000;
-        this.event(state, 'Domain Paused', `${domain.name}: two mailboxes flagged. All mailboxes on this domain are blocked.`, 'error');
+        domain.cooldownUntil = this.now() + BLAST_CONFIG.DOMAIN_COOLDOWN_HOURS * 3600000;
+        this.event(state, 'Domain Paused', `${domain.name}: ${domain.flaggedMailboxCount} mailboxes flagged. All mailboxes on this domain are blocked.`, 'error');
       } else if (domain.flaggedMailboxCount && domain.status === 'active') domain.status = 'watch';
       if (domain.status === 'paused') {
         for (const m of members) if (m.status === 'active' || m.status === 'spare') m.status = 'paused';
@@ -223,9 +316,12 @@ export class BlastEngine {
       state.recipients = result.updatedRecipients;
       state.mailboxes = result.updatedMailboxes;
       state.events = result.updatedEvents;
-      if (!result.hasFreeCapacity && state.campaign.status === 'running' && state.recipients.some((r) => r.status === 'pending')) {
+      const hasHealthyPool = state.mailboxes.some((m) => (m.status === 'active' || m.status === 'spare') && state.domains.some((d) => d.id === m.domainId && d.status !== 'paused'));
+      if ((!hasHealthyPool || !result.hasFreeCapacity) && state.campaign.status === 'running' && state.recipients.some((r) => r.status === 'pending')) {
         state.campaign.status = 'alert_paused';
-        state.campaign.rootCauseHint = this.analyzeRootCause(state.mailboxes);
+        state.campaign.rootCauseHint = !hasHealthyPool
+          ? 'No healthy mailbox or spare available. Campaign paused safely until a mailbox recovers.'
+          : this.analyzeRootCause(state.mailboxes);
       }
     }
     const active = state.mailboxes.filter((m) => m.status === 'active');
@@ -252,7 +348,11 @@ export class BlastEngine {
       m.recentSeedPlacements = [];
       m.bounceRate = 0;
     }
+    m.consecutiveErrors = 0;
+    m.pauseReason = undefined;
+    m.pausedAt = undefined;
     m.cooldownUntil = undefined;
+    m.cooldownRecoveryJobId = undefined;
     this.event(state, 'Mailbox Resumed', `${m.email} resumed at ${m.dailyCap}/day.`, 'info', m);
     return this.enforceRules(state);
   }
@@ -286,6 +386,7 @@ export class BlastEngine {
           const recipient = state.recipients.find((r) => r.mailboxId === mailboxId && r.email.toLowerCase() === bounce.email.toLowerCase() && r.status === 'sent');
           if (!recipient || (recipient.sentAt && bounce.timestamp < recipient.sentAt)) continue;
           mailbox.bouncesCount++;
+          mailbox.bouncesToday = (mailbox.bouncesToday || 0) + 1;
           bouncedThisBatch++;
           recipient.status = 'bounced';
           recipient.bounceReason = bounce.reason;
@@ -296,8 +397,13 @@ export class BlastEngine {
         for (const reply of replies) {
           if (!state.recipients.some((r) => r.email.toLowerCase() === reply.email.toLowerCase())) continue;
           await this.storage.addSuppression(reply.email, reply.isOptOut ? 'Recipient requested STOP' : 'Recipient replied');
-          for (const r of state.recipients) if (r.status === 'pending' && r.email.toLowerCase() === reply.email.toLowerCase()) {
-            r.status = 'skipped'; r.skipReason = 'Recipient replied or opted out';
+          if (reply.isOptOut && /\b(spam|complaint|abuse|report)\b/i.test(reply.body)) {
+            mailbox.complaintsCount = (mailbox.complaintsCount || 0) + 1;
+            mailbox.complaintsToday = (mailbox.complaintsToday || 0) + 1;
+          }
+          for (const r of state.recipients) if (r.email.toLowerCase() === reply.email.toLowerCase()) {
+            if (reply.isOptOut && !r.unsubscribedAt) r.unsubscribedAt = now;
+            if (r.status === 'pending') { r.status = 'skipped'; r.skipReason = 'Recipient replied or opted out'; }
           }
         }
         for (const probe of [...(mailbox.pendingSeedProbes || [])]) {
@@ -313,11 +419,19 @@ export class BlastEngine {
         mailbox.signalCheckAt = undefined;
         mailbox.batchSentCount = 0;
         mailbox.batchTarget = undefined;
-      } catch {
-        mailbox.backoffActive = true;
-        if (!state.delayedSignalMailboxes.includes(mailboxId)) state.delayedSignalMailboxes.push(mailboxId);
-        mailbox.signalCheckAt = now + this.delay(BLAST_CONFIG.SIGNAL_EVALUATION_WAIT_SECONDS, state);
-        this.event(state, 'Signal Check Delayed', `${mailbox.email}: signal lookup failed; no successful placement has been assumed.`, 'warn', mailbox);
+      } catch (err) {
+        const errKind = this.classifyMailError(err);
+        if (BLAST_CONFIG.PAUSE_ON_RATE_LIMIT_OR_AUTH_ERROR && (errKind === 'auth' || errKind === 'rate_limit')) {
+          const reason = errKind === 'auth'
+            ? `Gmail auth error during signal check: ${err instanceof Error ? err.message : String(err)}`
+            : `Gmail rate limit during signal check: ${err instanceof Error ? err.message : String(err)}`;
+          this.pauseMailboxWithReason(state, mailbox, errKind === 'auth' ? 'Mailbox Paused (Auth Error)' : 'Mailbox Paused (Rate Limit)', reason, 'error', true);
+        } else {
+          mailbox.backoffActive = true;
+          if (!state.delayedSignalMailboxes.includes(mailboxId)) state.delayedSignalMailboxes.push(mailboxId);
+          mailbox.signalCheckAt = now + this.delay(BLAST_CONFIG.SIGNAL_EVALUATION_WAIT_SECONDS, state);
+          this.event(state, 'Signal Check Delayed', `${mailbox.email}: signal lookup failed; no successful placement has been assumed.`, 'warn', mailbox);
+        }
       }
       state = this.enforceRules(state);
       return result();
@@ -355,6 +469,7 @@ export class BlastEngine {
         recipientId: isSeed ? seedToken : pending.id, seedToken,
       });
       if (!sent.success) throw new Error('Provider did not confirm delivery');
+      mailbox.consecutiveErrors = 0;
       mailbox.sentToday++;
       mailbox.totalSent++;
       mailbox.batchSentCount = (mailbox.batchSentCount || 0) + 1;
@@ -378,9 +493,26 @@ export class BlastEngine {
       // Do not automatically resend after an ambiguous transport failure.
       const blocked = error instanceof Error && 'deliveryNotStarted' in error;
       if (!isSeed && !blocked) { pending.status = 'sending'; pending.skipReason = 'Delivery outcome unknown; review before retrying'; }
-      state.campaign.status = 'alert_paused';
-      state.campaign.rootCauseHint = 'Mail transport failed. Campaign paused for delivery review to avoid duplicate sends.';
-      this.event(state, 'Sending Failed', state.campaign.rootCauseHint, 'error', mailbox);
+      mailbox.consecutiveErrors = (mailbox.consecutiveErrors || 0) + 1;
+      const errKind = this.classifyMailError(error);
+      const rawMsg = error instanceof Error ? error.message : String(error);
+      if ((BLAST_CONFIG.PAUSE_ON_RATE_LIMIT_OR_AUTH_ERROR && (errKind === 'auth' || errKind === 'rate_limit')) || mailbox.consecutiveErrors >= BLAST_CONFIG.REPEATED_SEND_ERRORS_THRESHOLD) {
+        const title = errKind === 'auth'
+          ? 'Mailbox Paused (Auth Error)'
+          : errKind === 'rate_limit'
+            ? 'Mailbox Paused (Rate Limit)'
+            : 'Mailbox Paused (Repeated Send Errors)';
+        const reason = errKind === 'auth'
+          ? `Gmail authentication error: ${rawMsg}`
+          : errKind === 'rate_limit'
+            ? `Gmail rate limit error: ${rawMsg}`
+            : `${mailbox.consecutiveErrors} consecutive send errors (last: ${rawMsg})`;
+        this.pauseMailboxWithReason(state, mailbox, title, reason, 'error', true);
+      } else {
+        state.campaign.status = 'alert_paused';
+        state.campaign.rootCauseHint = 'Mail transport failed. Campaign paused for delivery review to avoid duplicate sends.';
+        this.event(state, 'Sending Failed', `${mailbox.email}: ${rawMsg}`, 'error', mailbox);
+      }
     }
     state = this.enforceRules(state);
     return result();

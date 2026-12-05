@@ -108,3 +108,31 @@ test('a signal backlog beyond the bounded scan cannot be reported as healthy', a
     assert.equal(pages, 5);
   });
 });
+
+test('Phase 6: GmailMailProvider retries explicit 5xx responses with backoff without retrying 4xx/auth', async () => {
+  await withGoogle(async () => {
+    let calls = 0;
+    const waits: number[] = [];
+    globalThis.fetch = async (input) => {
+      if (String(input).includes('oauth2')) return json({ access_token: 'test-token', expires_in: 3600 });
+      calls++;
+      if (calls < 3) return new Response('Backend Error', { status: 503 });
+      return json({ id: 'msg-after-5xx' });
+    };
+    const provider = new GmailMailProvider(undefined, async (ms) => { waits.push(ms); });
+    const res = await provider.sendEmail({ fromEmail: 'sender@test.invalid', fromName: 'Test', toEmail: 'seed@test.invalid', subject: 'S', body: 'B' });
+    assert.equal(res.messageId, 'msg-after-5xx');
+    assert.equal(calls, 3);
+    assert.deepEqual(waits, [2000, 4000]);
+
+    // 429 must fail immediately without retrying
+    calls = 0;
+    globalThis.fetch = async (input) => {
+      if (String(input).includes('oauth2')) return json({ access_token: 'test-token', expires_in: 3600 });
+      calls++;
+      return new Response('rateLimitExceeded', { status: 429 });
+    };
+    await assert.rejects(provider.sendEmail({ fromEmail: 'sender@test.invalid', fromName: 'Test', toEmail: 'seed@test.invalid', subject: 'S', body: 'B' }), /429/);
+    assert.equal(calls, 1);
+  });
+});

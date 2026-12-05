@@ -14,6 +14,17 @@ export function recalculateDue(workspace: Workspace, now = Date.now()) {
   let due = NEVER;
   if (workspace.killSwitch) { workspace.nextDueAt = NEVER; return; }
   for (const job of workspace.healthJobs) if (job.status === 'queued' || job.status === 'waiting') due = Math.min(due, job.dueAt);
+  for (const mailbox of workspace.mailboxes) {
+    if ((mailbox.status === 'paused' || mailbox.status === 'cooldown') && mailbox.healthFlaggedAt !== undefined && mailbox.cooldownUntil) {
+      const domain = workspace.domains.find((d) => d.id === mailbox.domainId);
+      const hasSender = workspace.connections.some((c) => c.id === mailbox.connectionId && !c.revoked);
+      const hasSeed = workspace.connections.some((c) => c.role === 'seed' && !c.revoked && c.email !== mailbox.email);
+      const hasPendingProbe = workspace.healthJobs.some((j) => j.mailboxId === mailbox.id && ['queued', 'sending', 'waiting'].includes(j.status));
+      if (domain?.status !== 'paused' && hasSender && hasSeed && !hasPendingProbe) {
+        due = Math.min(due, Math.max(now, mailbox.cooldownUntil));
+      }
+    }
+  }
   for (const saved of Object.values(workspace.campaigns)) {
     const { state } = saved; let campaignDue = NEVER;
     if (!['running', 'alert_paused'].includes(state.campaign.status)) { saved.nextDueAt = NEVER; continue; }

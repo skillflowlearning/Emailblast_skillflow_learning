@@ -36,7 +36,15 @@ export async function reconcileDeliveries(owner: string, store: WorkspaceStore,
         }
       }
       const health = workspace.healthJobs.find((job) => job.id === current.campaignId);
-      if (health) { health.status = 'waiting'; health.dueAt = Date.now() + 120000; }
+      if (health) {
+        const now = Date.now();
+        health.status = 'waiting';
+        health.stage = 'waiting_for_seed';
+        health.gmailMessageId = messageId;
+        health.waitingForSeedAt = now;
+        health.dueAt = now + 120000;
+        health.history = [...(health.history || []), { stage: 'waiting_for_seed', at: now, detail: `Confirmed sent (${messageId}); waiting for seed` }];
+      }
       recalculateDue(workspace);
       return true;
     });

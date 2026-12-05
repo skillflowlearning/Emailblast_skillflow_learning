@@ -3,14 +3,25 @@ import { randomBytes } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { equalSecret, seal, unseal } from './secrets';
 import type { WorkspaceStore } from './model';
+import { BLAST_CONFIG } from '../config/blastConfig';
 
 const SEND = 'https://www.googleapis.com/auth/gmail.send';
 const READ = 'https://www.googleapis.com/auth/gmail.readonly';
-export function googleConfigured() { return Boolean(process.env.GOOGLE_OAUTH_CLIENT_ID && process.env.GOOGLE_OAUTH_CLIENT_SECRET && process.env.NEXT_PUBLIC_APP_URL); }
+export function configuredAppUrl() {
+  const raw = process.env.NEXT_PUBLIC_APP_URL || '';
+  if (!raw) return '';
+  if (raw.startsWith('NEXT_PUBLIC_APP_URL=')) {
+    console.error('[google] NEXT_PUBLIC_APP_URL contains duplicate key prefix; strip "NEXT_PUBLIC_APP_URL=" from env config.');
+    return raw.replace(/^NEXT_PUBLIC_APP_URL=/, '');
+  }
+  return raw;
+}
+export function googleConfigured() { return Boolean(process.env.GOOGLE_OAUTH_CLIENT_ID && process.env.GOOGLE_OAUTH_CLIENT_SECRET && configuredAppUrl()); }
 function oauthClient() {
+  const appUrl = configuredAppUrl();
   if (!googleConfigured()) throw new Error('Configure GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and NEXT_PUBLIC_APP_URL.');
   return new OAuth2Client(process.env.GOOGLE_OAUTH_CLIENT_ID, process.env.GOOGLE_OAUTH_CLIENT_SECRET,
-    new URL('/api/google/callback', process.env.NEXT_PUBLIC_APP_URL).href);
+    new URL('/api/google/callback', appUrl).href);
 }
 export async function startGoogleConnection(request: NextRequest, owner: string) {
   const role = request.nextUrl.searchParams.get('role') === 'seed' ? 'seed' : 'sender';
@@ -52,10 +63,10 @@ export async function finishGoogleConnection(request: NextRequest, owner: string
       const mailbox = workspace.mailboxes.find((mailbox) => mailbox.email === email);
       if (mailbox) { mailbox.connectionId = id; mailbox.status = 'paused'; mailbox.lastControlAt = Date.now(); mailbox.health = { status: 'unchecked' }; }
       else workspace.mailboxes.push({ id: email, email, connectionId: id, displayName: email.split('@')[0], domainId: domain.id,
-        dailyCap: 30, sentToday: 0, totalSent: 0, bouncesCount: 0, bounceRate: 0, recentSeedPlacements: [], assignedRecipientCount: 0, status: 'paused', health: { status: 'unchecked' } });
+        dailyCap: BLAST_CONFIG.INITIAL_WARMUP_DAILY_CAP, sentToday: 0, totalSent: 0, bouncesCount: 0, bounceRate: 0, recentSeedPlacements: [], assignedRecipientCount: 0, status: 'paused', health: { status: 'unchecked' } });
     }
   });
-  const response = NextResponse.redirect(new URL('/domains?connected=1', process.env.NEXT_PUBLIC_APP_URL));
+  const response = NextResponse.redirect(new URL('/domains?connected=1', configuredAppUrl() || request.url));
   response.cookies.delete('mailflow_oauth'); return response;
 }
 export function connectedTokenResolver(owner: string, store: WorkspaceStore) {

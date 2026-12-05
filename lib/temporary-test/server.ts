@@ -11,6 +11,9 @@ export class TestRequestError extends Error {
 }
 export function authorizeTemporaryTest() {
   if (process.env.TEST_MODE_ENABLED !== 'true') throw new TestRequestError('Temporary test mode is disabled.', 403);
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PRODUCTION_TEST_MODE !== 'true') {
+    throw new TestRequestError('Temporary test mode is disabled in production.', 403);
+  }
 }
 export function temporarySenderKey() {
   return createHash('sha256').update(`${process.env.SMTP_HOST || ''}:${process.env.TEST_FROM_EMAIL || process.env.SMTP_USER || 'unconfigured'}`).digest('hex').slice(0, 24);

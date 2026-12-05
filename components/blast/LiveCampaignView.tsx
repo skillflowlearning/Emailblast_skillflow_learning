@@ -928,9 +928,16 @@ export default function LiveCampaignView({
 
                         {/* Cooldown or Backoff Notice */}
                         {isMbxCooldown && (
-                          <div className="text-[10px] text-red-600 dark:text-red-400 flex items-center gap-1 font-medium">
-                            <AlertTriangle className="w-3 h-3 shrink-0" />
-                            {mbx.cooldownUntil ? `Cooldown until ${new Date(mbx.cooldownUntil).toLocaleString()}` : 'Mailbox paused'}
+                          <div className="text-[10px] text-red-600 dark:text-red-400 space-y-0.5 font-medium">
+                            <div className="flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>{mbx.cooldownUntil ? `Cooldown until ${new Date(mbx.cooldownUntil).toLocaleString()}` : 'Mailbox paused'}</span>
+                            </div>
+                            {mbx.pauseReason && (
+                              <p className="pl-4 text-[10px] leading-snug">
+                                Reason: {mbx.pauseReason}{mbx.pausedAt ? ` (${new Date(mbx.pausedAt).toLocaleString()})` : ''}
+                              </p>
+                            )}
                           </div>
                         )}
 

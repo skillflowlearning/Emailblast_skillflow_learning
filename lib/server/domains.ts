@@ -3,6 +3,7 @@ import { resolveMx, resolveTxt } from 'node:dns/promises';
 import { domainToASCII } from 'node:url';
 import { getDomain } from 'tldts';
 import type { DomainRecord, Workspace } from './model';
+import { BLAST_CONFIG } from '../config/blastConfig';
 
 export function normalizeDomain(value: unknown) {
   if (typeof value !== 'string') throw new Error('Enter a sending domain.');
@@ -14,14 +15,24 @@ export function normalizeDomain(value: unknown) {
 }
 export function newDomain(value: unknown): DomainRecord {
   const domain = normalizeDomain(value);
-  return { ...domain, id: domain.name, status: 'active', flaggedMailboxCount: 0, verificationToken: randomBytes(24).toString('hex'), dkimSelector: 'google', dailyBudget: 90 };
+  return {
+    ...domain,
+    id: domain.name,
+    status: 'active',
+    flaggedMailboxCount: 0,
+    verificationToken: randomBytes(24).toString('hex'),
+    dkimSelector: 'google',
+    dailyBudget: BLAST_CONFIG.DOMAIN_DAILY_BUDGET_DEFAULT,
+    maxDailyBudget: BLAST_CONFIG.DOMAIN_DAILY_BUDGET_MAX,
+    autoAdjustBudget: true,
+  };
 }
 export function domainCapacity(workspace: Workspace, domainId: string, date: string) {
   const domain = workspace.domains.find((item) => item.id === domainId);
   const related = workspace.domains.filter((item) => item.registeredDomain === domain?.registeredDomain);
   return {
     used: workspace.mailboxes.filter((mailbox) => related.some((item) => item.id === mailbox.domainId) && mailbox.dailyResetDate === date).reduce((sum, mailbox) => sum + mailbox.sentToday, 0),
-    limit: Math.min(150, ...related.map((item) => item.dailyBudget)),
+    limit: Math.min(BLAST_CONFIG.DOMAIN_DAILY_BUDGET_MAX, ...related.map((item) => item.dailyBudget)),
   };
 }
 const txt = async (name: string) => resolveTxt(name).then((rows) => rows.map((row) => row.join(''))).catch(() => [] as string[]);

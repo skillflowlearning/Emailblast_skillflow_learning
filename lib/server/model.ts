@@ -11,9 +11,46 @@ export interface DomainRecord extends BlastDomain {
   dkimSelector: string;
   dailyBudget: number;
 }
+export type ProbeStage =
+  | 'queued'
+  | 'sent'
+  | 'waiting_for_seed'
+  | 'inbox'
+  | 'promotions'
+  | 'spam'
+  | 'not_found'
+  | 'passed'
+  | 'failed';
+
+export interface ProbeHistoryEntry {
+  stage: ProbeStage;
+  at: number;
+  detail?: string;
+}
+
+export interface MailboxHealth {
+  status: 'unchecked' | 'checking' | 'healthy' | 'unhealthy';
+  stage?: ProbeStage;
+  checkedAt?: number;
+  queuedAt?: number;
+  sentAt?: number;
+  waitingForSeedAt?: number;
+  placementAt?: number;
+  passedAt?: number;
+  failedAt?: number;
+  detail?: string;
+  error?: string;
+  placement?: 'inbox' | 'promotions' | 'spam' | 'not_found' | string;
+  gmailMessageId?: string;
+  seedMessageId?: string;
+  seedEmail?: string;
+  token?: string;
+  history?: ProbeHistoryEntry[];
+}
+
 export interface MailboxRecord extends BlastMailbox {
   connectionId: string;
-  health?: { status: 'unchecked' | 'checking' | 'healthy' | 'unhealthy'; checkedAt?: number; detail?: string; placement?: string };
+  health?: MailboxHealth;
   lastControlAt?: number;
 }
 export interface ConnectionRecord {
@@ -22,7 +59,23 @@ export interface ConnectionRecord {
 }
 export interface HealthJob {
   id: string; mailboxId: string; seedEmail: string; token: string;
-  dueAt: number; attempts: number; status: 'queued' | 'sending' | 'waiting' | 'done' | 'failed';
+  dueAt: number; attempts: number;
+  status: 'queued' | 'sending' | 'waiting' | 'done' | 'failed';
+  isRecovery?: boolean;
+  stage?: ProbeStage;
+  queuedAt?: number;
+  sentAt?: number;
+  waitingForSeedAt?: number;
+  checkedAt?: number;
+  placementAt?: number;
+  passedAt?: number;
+  failedAt?: number;
+  gmailMessageId?: string;
+  rfcMessageId?: string;
+  seedMessageId?: string;
+  placement?: 'inbox' | 'promotions' | 'spam' | 'not_found';
+  error?: string;
+  history?: ProbeHistoryEntry[];
 }
 export interface SavedCampaign {
   state: EngineState; controlVersion: number; createdAt: number; nextDueAt: number;
@@ -59,6 +112,8 @@ export function publicWorkspace(workspace: Workspace) {
     connections: workspace.connections.map(({ id, email, role, connectedAt, revoked }) => ({ id, email, role, connectedAt, revoked })),
     killSwitch: workspace.killSwitch, workerHeartbeat: workspace.workerHeartbeat,
     uncertainDeliveries: Object.values(workspace.attempts).filter((attempt) => attempt.status === 'unknown').map(({ id, mailboxId, startedAt }) => ({ id, mailboxId, startedAt })),
-    healthJobs: workspace.healthJobs.map(({ id, mailboxId, status, dueAt }) => ({ id, mailboxId, status, dueAt })),
+    healthJobs: workspace.healthJobs.map(({ id, mailboxId, seedEmail, status, stage, dueAt, attempts, queuedAt, sentAt, waitingForSeedAt, checkedAt, placementAt, passedAt, failedAt, gmailMessageId, seedMessageId, placement, error, history }) => ({
+      id, mailboxId, seedEmail, status, stage, dueAt, attempts, queuedAt, sentAt, waitingForSeedAt, checkedAt, placementAt, passedAt, failedAt, gmailMessageId, seedMessageId, placement, error, history,
+    })),
   };
 }

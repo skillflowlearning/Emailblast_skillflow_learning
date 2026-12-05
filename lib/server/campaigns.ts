@@ -44,7 +44,8 @@ export function createCampaign(workspace: Workspace, body: Record<string, unknow
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(end) || start >= end) throw new Error('Enter a valid same-day sending window.');
   const campaign: Campaign = { id, name: text(body.name, 'Campaign name', 120), subject: text(body.subject, 'Subject', 200), body: text(body.body, 'Message', 100000),
     senderName: text(body.senderName, 'Sender name', 100), businessAddress: text(body.businessAddress, 'Business address', 500), optOutText: text(body.optOutText, 'Opt-out text', 500),
-    sendingWindow: { start, end, timeZone: 'Asia/Kolkata' }, enableRamp: body.enableRamp === true, rampPercent: Math.max(10, Math.min(20, Number(body.rampPercent) || 15)),
+    sendingWindow: { start, end, timeZone: 'Asia/Kolkata' }, enableRamp: body.enableRamp !== false,
+    rampPercent: Math.max(BLAST_CONFIG.MIN_RAMP_PERCENT, Math.min(BLAST_CONFIG.MAX_RAMP_PERCENT, Number(body.rampPercent) || BLAST_CONFIG.DEFAULT_RAMP_PERCENT)),
     status: workspace.killSwitch ? 'paused' : 'running', totalRecipients: recipients.length, sentCount: 0, bouncedCount: 0,
     pendingCount: recipients.filter((r) => r.status === 'pending').length, skippedCount: recipients.filter((r) => r.status === 'skipped').length,
     createdAt: now, updatedAt: now, providerMode: simulationMode ? 'simulation' : 'live' };

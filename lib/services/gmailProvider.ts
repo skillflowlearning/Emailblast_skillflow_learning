@@ -27,7 +27,10 @@ async function listSignalMessages(token: string, query: string): Promise<{ id: s
   for (let page = 0; page < 5; page++) {
     const params = new URLSearchParams({ q: query, maxResults: '20', ...(pageToken ? { pageToken } : {}) });
     const response = await gmailFetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages?${params}`, { headers: { Authorization: `Bearer ${token}` } });
-    if (!response.ok) throw new Error('Signal message lookup failed.');
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`Signal message lookup failed (${response.status}): ${errText || response.statusText}`);
+    }
     const data = await response.json() as { messages?: { id: string }[]; nextPageToken?: string };
     messages.push(...(data.messages || [])); pageToken = data.nextPageToken;
     if (!pageToken) return messages;
@@ -159,9 +162,12 @@ export function buildMimeMessage(params: SendEmailParams): string {
  * with Nodemailer SMTP fallback if configured.
  */
 export class GmailMailProvider implements MailProvider {
-  constructor(private tokenResolver?: (email: string) => Promise<string>) {}
+  constructor(
+    private tokenResolver?: (email: string) => Promise<string>,
+    private retryWait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  ) {}
   async sendEmail(params: SendEmailParams): Promise<{ messageId: string; success: boolean }> {
-    // 1. Primary: Google Workspace Gmail API via Domain-Wide Delegation
+    // 1. Primary: Google Workspace Gmail API via Domain-Wide Delegation / OAuth
     if (this.tokenResolver || hasLiveGoogleCredentials()) {
       let dispatchStarted = false;
       try {
@@ -169,25 +175,36 @@ export class GmailMailProvider implements MailProvider {
         const mime = buildMimeMessage(params);
         const rawBase64Url = Buffer.from(mime).toString('base64url');
 
-        dispatchStarted = true;
-        const res = await gmailFetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ raw: rawBase64Url }),
-        });
+        const maxAttempts = 1 + BLAST_CONFIG.MAX_TRANSIENT_SEND_RETRIES;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          dispatchStarted = true;
+          const res = await gmailFetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ raw: rawBase64Url }),
+          });
 
-        if (!res.ok) {
+          if (res.ok) {
+            const data = (await res.json()) as { id: string };
+            return { messageId: data.id, success: true };
+          }
+
           const errText = await res.text();
+          // Only retry explicit 5xx responses where Gmail did not accept the message.
+          if (res.status >= 500 && attempt < maxAttempts - 1) {
+            const backoffMs = BLAST_CONFIG.RETRY_BACKOFF_BASE_MS * Math.pow(2, attempt);
+            console.warn(`[GmailMailProvider] Gmail 5xx (${res.status}), retrying in ${backoffMs}ms (attempt ${attempt + 1}/${maxAttempts})`);
+            await this.retryWait(backoffMs);
+            continue;
+          }
           throw new Error(`Gmail API send failed: ${res.status} ${errText}`);
         }
-
-        const data = (await res.json()) as { id: string };
-        return { messageId: data.id, success: true };
+        throw new Error('Gmail API send failed after retries.');
       } catch (err) {
-        // If SMTP fallback credentials exist, attempt fallback
+        // If SMTP fallback credentials exist, attempt fallback only before dispatch starts
         if (!this.tokenResolver && !dispatchStarted && hasLiveSmtpCredentials()) {
           console.warn('[GmailMailProvider] Gmail API failed, falling back to SMTP:', err);
           return this.sendViaSmtp(params);
@@ -301,7 +318,9 @@ export class GmailBounceSource implements BounceSource {
 
       return events;
     } catch (err) {
-      throw new Error('Bounce check unavailable. Sending must wait for signals.');
+      const reason = err instanceof Error ? err.message : String(err);
+      console.error('[GmailBounceSource] getBounces error:', { mailboxId, error: reason });
+      throw new Error(`Bounce check unavailable: ${reason}`);
     }
   }
 
@@ -360,7 +379,9 @@ export class GmailBounceSource implements BounceSource {
 
       return replies;
     } catch (err) {
-      throw new Error('Reply check unavailable. Sending must wait for signals.');
+      const reason = err instanceof Error ? err.message : String(err);
+      console.error('[GmailBounceSource] checkReplies error:', { mailboxEmail, error: reason });
+      throw new Error(`Reply check unavailable: ${reason}`);
     }
   }
 }
@@ -371,6 +392,13 @@ export class GmailBounceSource implements BounceSource {
  * and reads labels: INBOX, SPAM, CATEGORY_PROMOTIONS.
  * Promotions is NOT spam.
  */
+export class SeedLookupError extends Error {
+  constructor(message: string, public code: 'SEED_NOT_FOUND' | 'SEED_API_ERROR') {
+    super(message);
+    this.name = 'SeedLookupError';
+  }
+}
+
 export class GmailSeedChecker implements SeedChecker {
   constructor(private tokenResolver?: (email: string) => Promise<string>) {}
   async checkSeedPlacement(
@@ -379,72 +407,105 @@ export class GmailSeedChecker implements SeedChecker {
     mailboxId: string,
     seedToken?: string,
   ): Promise<SeedCheckResult> {
-    if (this.tokenResolver || hasLiveGoogleCredentials()) {
-      try {
-        const token = await (this.tokenResolver || getGoogleMailboxAccessToken)(seedEmail);
-
-        // Search for message received by seed inbox
-        if (!seedToken) throw new Error('A seed token is required to match this probe.');
-        const q = `in:anywhere to:${seedEmail} from:${mailboxId} "${seedToken}" newer_than:2d`;
-        const listRes = await gmailFetch(
-          `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=5`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-
-        if (listRes.ok) {
-          const listData = (await listRes.json()) as { messages?: { id: string }[] };
-          if (listData.messages && listData.messages.length > 0) {
-            const firstMsgId = listData.messages[0].id;
-            const msgRes = await gmailFetch(
-              `https://gmail.googleapis.com/gmail/v1/users/me/messages/${firstMsgId}?format=minimal`,
-              { headers: { Authorization: `Bearer ${token}` } }
-            );
-
-            if (msgRes.ok) {
-              const msgData = (await msgRes.json()) as { labelIds?: string[] };
-              const labelIds = msgData.labelIds || [];
-
-              if (labelIds.includes('SPAM')) {
-                return {
-                  seedEmail,
-                  placement: 'spam',
-                  timestamp: Date.now(),
-                  mailboxId,
-                  campaignId,
-                  folderFound: 'SPAM',
-                };
-              }
-
-              if (labelIds.includes('CATEGORY_PROMOTIONS')) {
-                // Promotions is NOT spam
-                return {
-                  seedEmail,
-                  placement: 'promotions',
-                  timestamp: Date.now(),
-                  mailboxId,
-                  campaignId,
-                  folderFound: 'CATEGORY_PROMOTIONS',
-                };
-              }
-
-              if (!labelIds.includes('INBOX')) throw new Error('Seed message has no supported placement label.');
-              return {
-                seedEmail,
-                placement: 'inbox',
-                timestamp: Date.now(),
-                mailboxId,
-                campaignId,
-                folderFound: 'INBOX',
-              };
-            }
-          }
-        }
-      } catch (err) {
-        console.warn('[GmailSeedChecker] Live seed placement lookup error:', err);
-      }
+    if (!this.tokenResolver && !hasLiveGoogleCredentials()) {
+      throw new SeedLookupError('Google credentials are not configured for seed lookup.', 'SEED_API_ERROR');
+    }
+    if (!seedToken) {
+      throw new SeedLookupError('A seed token is required to match this probe.', 'SEED_API_ERROR');
     }
 
-    throw new Error('Seed placement is unavailable. Do not assume inbox delivery.');
+    let token: string;
+    try {
+      token = await (this.tokenResolver || getGoogleMailboxAccessToken)(seedEmail);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[GmailSeedChecker] Seed OAuth token error:', { seedEmail, mailboxId, error: msg });
+      throw new SeedLookupError(`seed auth failed: ${msg}`, 'SEED_API_ERROR');
+    }
+
+    // Search for message received by seed inbox across Inbox, Promotions, and Spam
+    const q = `in:anywhere to:${seedEmail} from:${mailboxId} "${seedToken}" newer_than:2d`;
+    const listRes = await gmailFetch(
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=5`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+
+    if (!listRes.ok) {
+      const errText = await listRes.text().catch(() => '');
+      console.error('[GmailSeedChecker] Gmail messages.list failed:', { seedEmail, status: listRes.status, errText });
+      throw new SeedLookupError(
+        `Gmail seed search failed (${listRes.status}): ${errText || listRes.statusText}`,
+        'SEED_API_ERROR',
+      );
+    }
+
+    const listData = (await listRes.json()) as { messages?: { id: string }[] };
+    if (!listData.messages || listData.messages.length === 0) {
+      throw new SeedLookupError(
+        `Probe message [${seedToken}] not found yet in ${seedEmail}.`,
+        'SEED_NOT_FOUND',
+      );
+    }
+
+    const firstMsgId = listData.messages[0].id;
+    const msgRes = await gmailFetch(
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${firstMsgId}?format=minimal`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+
+    if (!msgRes.ok) {
+      const errText = await msgRes.text().catch(() => '');
+      console.error('[GmailSeedChecker] Gmail messages.get failed:', { seedEmail, firstMsgId, status: msgRes.status, errText });
+      throw new SeedLookupError(
+        `Gmail seed message read failed (${msgRes.status}): ${errText || msgRes.statusText}`,
+        'SEED_API_ERROR',
+      );
+    }
+
+    const msgData = (await msgRes.json()) as { labelIds?: string[] };
+    const labelIds = msgData.labelIds || [];
+
+    if (labelIds.includes('SPAM')) {
+      return {
+        seedEmail,
+        placement: 'spam',
+        timestamp: Date.now(),
+        mailboxId,
+        campaignId,
+        folderFound: 'SPAM',
+        seedMessageId: firstMsgId,
+      };
+    }
+
+    if (labelIds.includes('CATEGORY_PROMOTIONS')) {
+      // Promotions is NOT spam
+      return {
+        seedEmail,
+        placement: 'promotions',
+        timestamp: Date.now(),
+        mailboxId,
+        campaignId,
+        folderFound: 'CATEGORY_PROMOTIONS',
+        seedMessageId: firstMsgId,
+      };
+    }
+
+    if (!labelIds.includes('INBOX')) {
+      throw new SeedLookupError(
+        `Seed message ${firstMsgId} has unsupported labels: ${labelIds.join(', ') || 'none'}`,
+        'SEED_API_ERROR',
+      );
+    }
+
+    return {
+      seedEmail,
+      placement: 'inbox',
+      timestamp: Date.now(),
+      mailboxId,
+      campaignId,
+      folderFound: 'INBOX',
+      seedMessageId: firstMsgId,
+    };
   }
 
   /**

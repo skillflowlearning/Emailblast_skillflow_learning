@@ -988,17 +988,17 @@ export default function BlastPage() {
                   <div className="flex items-center gap-2">
                     <Input
                       type="number"
-                      min={10}
-                      max={20}
+                      min={BLAST_CONFIG.MIN_RAMP_PERCENT}
+                      max={BLAST_CONFIG.MAX_RAMP_PERCENT}
                       value={rampPercent}
                       onChange={(e) =>
                         setRampPercent(
-                          Math.min(20, Math.max(10, parseInt(e.target.value) || 15))
+                          Math.min(BLAST_CONFIG.MAX_RAMP_PERCENT, Math.max(BLAST_CONFIG.MIN_RAMP_PERCENT, parseInt(e.target.value) || BLAST_CONFIG.DEFAULT_RAMP_PERCENT))
                         )
                       }
                       className="h-8 text-xs w-20"
                     />
-                    <span className="text-xs text-gray-400">+10-20% ramp</span>
+                    <span className="text-xs text-gray-400">+{BLAST_CONFIG.MIN_RAMP_PERCENT}-{BLAST_CONFIG.MAX_RAMP_PERCENT}% ramp</span>
                   </div>
                 </div>
               </div>

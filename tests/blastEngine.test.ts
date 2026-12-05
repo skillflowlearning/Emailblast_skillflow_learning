@@ -268,3 +268,61 @@ test('live timing ignores the simulation speed setting', async () => {
     assert.equal(f.sent.length, 2);
   } finally { BLAST_CONFIG.LIVE_SEEDS.splice(0, BLAST_CONFIG.LIVE_SEEDS.length, ...prior); }
 });
+
+test('Phase 2: warm-up ramps cap by 25% only on healthy days, never above domain budget, and auto-adjusts domain budget', async () => {
+  const f = fixture();
+  f.state.campaign.rampPercent = 25;
+  f.state.domains[0].dailyBudget = 24;
+  f.state.domains[0].maxDailyBudget = 60;
+  f.state.domains[0].autoAdjustBudget = true;
+  f.state.mailboxes[0].dailyCap = 20;
+  f.state.mailboxes[0].sentToday = 15;
+  f.state.mailboxes[0].dailyResetDate = '2026-10-16';
+  f.state.mailboxes[0].recentSeedPlacements = ['inbox', 'promotions'];
+  f.advance(24 * 3600000);
+  const next = (await f.engine.processMailboxBatch('a', f.state)).updatedState;
+  // 20 * 1.25 = 25, capped by domain dailyBudget (24) before budget auto-adjusts upward for the next day
+  assert.equal(next.mailboxes[0].dailyCap, 24);
+  assert.equal(next.domains[0].dailyBudget, 30);
+
+  // Unhealthy day (spam latest) must NOT ramp cap
+  const g = fixture();
+  g.state.campaign.rampPercent = 25;
+  g.state.mailboxes[0].dailyCap = 20;
+  g.state.mailboxes[0].sentToday = 10;
+  g.state.mailboxes[0].dailyResetDate = '2026-10-16';
+  g.state.mailboxes[0].recentSeedPlacements = ['inbox', 'spam'];
+  g.advance(24 * 3600000);
+  const blocked = g.engine.reconcileState(g.state);
+  assert.equal(blocked.mailboxes[0].dailyCap, 20);
+});
+
+test('Phase 3 & 4: Gmail rate-limit/auth or repeated send errors pause ONLY that mailbox and failover unsent to spare', async () => {
+  const engine = new BlastEngine(
+    {
+      async sendEmail(params) {
+        if (params.fromEmail.startsWith('a@')) throw new Error('Gmail API send failed: 429 rateLimitExceeded');
+        return { success: true, messageId: `ok-${params.recipientId}` };
+      },
+    },
+    { async getBounces() { return []; } },
+    { async checkSeedPlacement(seedEmail, campaignId, mailboxId) { return { seedEmail, campaignId, mailboxId, placement: 'inbox', timestamp: start }; } },
+    { now: () => start, random: () => 0, storage: { async isEmailSuppressed() { return false; }, async addSuppression() {}, async recordSeedResult() {} } },
+  );
+  const state: EngineState = {
+    campaign: { id: 'c', name: 'T', subject: 'Hi', body: 'Body', senderName: 'S', businessAddress: 'Addr', optOutText: 'STOP',
+      sendingWindow: { start: '10:00', end: '18:00', timeZone: 'Asia/Kolkata' }, enableRamp: true, rampPercent: 25, status: 'running',
+      totalRecipients: 2, sentCount: 0, bouncedCount: 0, pendingCount: 2, skippedCount: 0, createdAt: start, updatedAt: start, providerMode: 'simulation' },
+    recipients: [recipient('r1', 'a'), recipient('r2', 'a')],
+    mailboxes: [mailbox('a'), mailbox('spare', 'd2', 'spare')],
+    domains: [{ id: 'd1', name: 'd1.test', status: 'active', flaggedMailboxCount: 0 }, { id: 'd2', name: 'd2.test', status: 'active', flaggedMailboxCount: 0 }],
+    events: [], seedIndex: 0, delayedSignalMailboxes: [], simulationMode: true, simulationSpeedMultiplier: 1,
+  };
+  const afterError = (await engine.processMailboxBatch('a', state)).updatedState;
+  assert.equal(afterError.mailboxes[0].status, 'paused');
+  assert.match(afterError.mailboxes[0].pauseReason || '', /rate limit/i);
+  assert.ok(afterError.mailboxes[0].pausedAt);
+  assert.equal(afterError.mailboxes[1].status, 'active'); // spare activated
+  assert.equal(afterError.recipients[1].mailboxId, 'spare'); // pending r2 moved to spare
+  assert.equal(afterError.campaign.status, 'running'); // whole account/campaign stays running!
+});

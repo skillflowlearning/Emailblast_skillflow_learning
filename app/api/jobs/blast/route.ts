@@ -3,6 +3,7 @@ import { verifyWorker, enqueueOwner } from '@/lib/server/queue';
 import { workspaceStore } from '@/lib/server/store';
 import { BackgroundWorker } from '@/lib/server/worker';
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 export async function POST(request: NextRequest) {
   try { await verifyWorker(request); } catch { return NextResponse.json({ error: 'Worker authentication required' }, { status: 401 }); }
   const store = workspaceStore();

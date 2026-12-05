@@ -204,3 +204,108 @@ test('pausing the canonical live mailbox schedules immediate failover evaluation
   const now = Date.now(); recalculateDue(workspace, now);
   assert.equal(workspace.nextDueAt, now);
 });
+
+test('health probe records full status flow with timestamps, not_found recheck, and send error reporting', async () => {
+  await fixture(async (store) => {
+    await store.transact('owner', (workspace) => {
+      workspace.domains.push({ id: 'example.org', name: 'example.org', registeredDomain: 'example.org', verificationToken: 'test', dkimSelector: 'google', dailyBudget: 90, status: 'active', flaggedMailboxCount: 0 });
+      workspace.mailboxes.push({ id: 'sender', email: 'sender@example.org', connectionId: 'c', displayName: 'Sender', domainId: 'example.org', dailyCap: 20, sentToday: 0, totalSent: 0, bouncesCount: 0, bounceRate: 0, recentSeedPlacements: [], assignedRecipientCount: 0, status: 'paused', health: { status: 'unchecked' } });
+      workspace.healthJobs.push({ id: 'h1', mailboxId: 'sender', seedEmail: 'seed@example.org', token: 'tok-1', dueAt: Date.now(), attempts: 0, status: 'queued', stage: 'queued', queuedAt: Date.now(), history: [{ stage: 'queued', at: Date.now() }] });
+    });
+
+    let found = false;
+    const worker = new BackgroundWorker(store, undefined, {
+      provider: { async sendEmail() { return { success: true, messageId: 'gmail-msg-1' }; } },
+      checker: {
+        async checkSeedPlacement(seedEmail, campaignId, mailboxId, token) {
+          if (!found) throw new Error('Probe message not found yet');
+          return { seedEmail, campaignId, mailboxId, placement: 'promotions', timestamp: Date.now(), seedMessageId: 'seed-msg-1' };
+        },
+      },
+    });
+
+    const sentRes = await worker.sendHealthJob('owner', 'h1');
+    assert.equal(sentRes.ok, true);
+    assert.equal(sentRes.gmailMessageId, 'gmail-msg-1');
+    let ws = await store.read('owner');
+    assert.equal(ws.healthJobs[0].stage, 'waiting_for_seed');
+    assert.equal(ws.healthJobs[0].gmailMessageId, 'gmail-msg-1');
+
+    const missRes = await worker.checkHealthJob('owner', 'h1', undefined, { manual: true });
+    assert.equal(missRes.ok, false);
+    assert.equal(missRes.placement, 'not_found');
+    ws = await store.read('owner');
+    assert.equal(ws.mailboxes[0].health?.stage, 'not_found');
+
+    found = true;
+    const passRes = await worker.checkHealthJob('owner', 'h1', undefined, { manual: true });
+    assert.equal(passRes.ok, true);
+    assert.equal(passRes.placement, 'promotions');
+    ws = await store.read('owner');
+    assert.equal(ws.mailboxes[0].health?.status, 'healthy');
+    assert.equal(ws.mailboxes[0].health?.stage, 'passed');
+    assert.equal(ws.mailboxes[0].health?.seedMessageId, 'seed-msg-1');
+    const stages = (ws.mailboxes[0].health?.history || []).map((h) => h.stage);
+    assert.deepEqual(stages, ['queued', 'sent', 'waiting_for_seed', 'not_found', 'promotions', 'passed']);
+
+    // Verify send failure logs and records "send failed: <reason>"
+    await store.transact('owner', (workspace) => {
+      workspace.healthJobs.push({ id: 'h2', mailboxId: 'sender', seedEmail: 'seed@example.org', token: 'tok-2', dueAt: Date.now(), attempts: 0, status: 'queued', stage: 'queued', queuedAt: Date.now(), history: [{ stage: 'queued', at: Date.now() }] });
+    });
+    const failingWorker = new BackgroundWorker(store, undefined, {
+      provider: { async sendEmail() { throw new Error('Gmail API 403 insufficientPermissions'); } },
+      checker: { async checkSeedPlacement() { throw new Error('unused'); } },
+    });
+    const failRes = await failingWorker.sendHealthJob('owner', 'h2');
+    assert.equal(failRes.ok, false);
+    assert.match(failRes.error || '', /^send failed: Gmail API 403 insufficientPermissions/);
+    ws = await store.read('owner');
+    assert.equal(ws.mailboxes[0].health?.stage, 'failed');
+    assert.match(ws.mailboxes[0].health?.error || '', /^send failed:/);
+  });
+});
+
+test('Phase 5: expired cooldown triggers automatic recovery probe, restores at reduced cap on pass and extends on fail', async () => {
+  await fixture(async (store) => {
+    const expired = Date.now() - 1000;
+    await store.transact('owner', (ws) => {
+      ws.domains.push({ id: 'd1', name: 'example.org', registeredDomain: 'example.org', verificationToken: 't', dkimSelector: 'google', dailyBudget: 90, status: 'active', flaggedMailboxCount: 1 });
+      ws.connections.push({ id: 'c1', email: 'sender@example.org', role: 'sender', refreshToken: 'enc', scopes: [], connectedAt: Date.now() });
+      ws.connections.push({ id: 's1', email: 'seed@example.org', role: 'seed', refreshToken: 'enc', scopes: [], connectedAt: Date.now() });
+      ws.mailboxes.push({
+        id: 'sender@example.org', email: 'sender@example.org', connectionId: 'c1', displayName: 'Sender', domainId: 'd1',
+        dailyCap: 35, sentToday: 0, totalSent: 50, bouncesCount: 0, bounceRate: 0, recentSeedPlacements: ['spam', 'spam'],
+        assignedRecipientCount: 0, status: 'paused', healthFlaggedAt: expired - 86400000, cooldownUntil: expired, health: { status: 'unhealthy' },
+      });
+      recalculateDue(ws);
+      assert.ok(ws.nextDueAt <= Date.now());
+    });
+
+    // Case 1: Recovery probe lands in spam -> extends cooldown by 24h
+    const spamWorker = new BackgroundWorker(store, undefined, {
+      provider: { async sendEmail() { return { success: true, messageId: 'rec-1' }; } },
+      checker: { async checkSeedPlacement(seedEmail, campaignId, mailboxId) { return { seedEmail, campaignId, mailboxId, placement: 'spam', timestamp: Date.now() }; } },
+    });
+    await spamWorker.processOwner('owner'); // queues & sends recovery probe
+    await store.transact('owner', (ws) => { ws.healthJobs[0].dueAt = Date.now(); recalculateDue(ws); });
+    await spamWorker.processOwner('owner'); // checks recovery probe -> spam -> extends cooldown
+    let ws = await store.read('owner');
+    assert.equal(ws.mailboxes[0].status, 'cooldown');
+    assert.ok((ws.mailboxes[0].cooldownUntil || 0) > Date.now() + 20 * 3600000);
+
+    // Case 2: Cooldown expires again and recovery probe lands in inbox -> restores active at reduced cap (8/day)
+    await store.transact('owner', (ws) => { ws.mailboxes[0].cooldownUntil = Date.now() - 1000; recalculateDue(ws); });
+    const passWorker = new BackgroundWorker(store, undefined, {
+      provider: { async sendEmail() { return { success: true, messageId: 'rec-2' }; } },
+      checker: { async checkSeedPlacement(seedEmail, campaignId, mailboxId) { return { seedEmail, campaignId, mailboxId, placement: 'inbox', timestamp: Date.now() }; } },
+    });
+    await passWorker.processOwner('owner'); // queues & sends recovery probe
+    await store.transact('owner', (ws) => { ws.healthJobs[1].dueAt = Date.now(); recalculateDue(ws); });
+    await passWorker.processOwner('owner'); // checks recovery probe -> inbox -> restores at 8/day
+    ws = await store.read('owner');
+    assert.equal(ws.mailboxes[0].status, 'active');
+    assert.equal(ws.mailboxes[0].dailyCap, 8);
+    assert.equal(ws.mailboxes[0].healthFlaggedAt, undefined);
+    assert.equal(ws.mailboxes[0].cooldownUntil, undefined);
+  });
+});

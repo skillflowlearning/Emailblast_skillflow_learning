@@ -8,7 +8,12 @@ export function localMode() { return process.env.NODE_ENV !== 'production' && pr
 export function localRequest(request: NextRequest) { return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(request.url).hostname); }
 export function sameOrigin(request: NextRequest) {
   const origin = request.headers.get('origin');
-  if (origin && origin !== new URL(process.env.NEXT_PUBLIC_APP_URL || request.url).origin) throw new Error('Cross-origin requests are not allowed.');
+  // Next may choose a different local port when the default is occupied. Keep
+  // local requests tied to that server's origin, not a stale configured port.
+  const expectedOrigin = localMode() && localRequest(request)
+    ? new URL(request.url).origin
+    : new URL(process.env.NEXT_PUBLIC_APP_URL || request.url).origin;
+  if (origin && origin !== expectedOrigin) throw new Error('Cross-origin requests are not allowed.');
   if (request.headers.get('sec-fetch-site') === 'cross-site') throw new Error('Cross-site requests are not allowed.');
 }
 export async function requireOwner(request: NextRequest): Promise<string> {

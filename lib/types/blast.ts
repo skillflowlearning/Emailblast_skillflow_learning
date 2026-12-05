@@ -15,6 +15,10 @@ export interface Recipient {
   status: RecipientStatus;
   mailboxId?: string;
   sentAt?: number;
+  deliveredAt?: number;
+  openedAt?: number;
+  clickedAt?: number;
+  unsubscribedAt?: number;
   bounceReason?: string;
   skipReason?: string;
   // Lease & idempotency locking for server worker
@@ -33,6 +37,9 @@ export interface BlastDomain {
   name: string;
   status: DomainStatus;
   flaggedMailboxCount: number;
+  dailyBudget?: number;
+  maxDailyBudget?: number;
+  autoAdjustBudget?: boolean;
   pausedAt?: number;
   cooldownUntil?: number;
   lastControlAt?: number;
@@ -40,20 +47,36 @@ export interface BlastDomain {
 
 export type MailboxStatus = 'active' | 'paused' | 'cooldown' | 'spare';
 
+export interface MailboxPauseHistoryEntry {
+  at: number;
+  reason: string;
+  status: string;
+  cooldownUntil?: number;
+}
+
 export interface BlastMailbox {
   id: string;
   email: string;
   displayName: string;
   domainId: string;
-  dailyCap: number; // Max 50
+  dailyCap: number; // Max HARD_MAX_MAILBOX_DAILY_CAP (50)
   sentToday: number;
+  bouncesToday?: number;
+  complaintsCount?: number;
+  complaintsToday?: number;
+  consecutiveErrors?: number;
   status: MailboxStatus;
   totalSent: number;
   bouncesCount: number;
   bounceRate: number; // percentage
   recentSeedPlacements: ('inbox' | 'promotions' | 'spam')[];
   cooldownUntil?: number; // epoch ms
-  rampPercent?: number; // ramp +10-20% per day
+  cooldownRecoveryJobId?: string;
+  pauseReason?: string;
+  pausedAt?: number;
+  pauseHistory?: MailboxPauseHistoryEntry[];
+  rampPercent?: number; // configurable warm-up ramp per healthy day
+  lastRampedDate?: string;
   backoffActive?: boolean;
   lastSignalReceivedAt?: number;
   assignedRecipientCount: number;
@@ -130,6 +153,7 @@ export interface SeedCheckResult {
   mailboxId: string;
   campaignId: string;
   folderFound?: string;
+  seedMessageId?: string;
 }
 
 export interface SeedAccount {
