@@ -1,0 +1,27 @@
+Mode: Built-in ImageGen, reference image edit
+
+Use case: precise-object-edit / ads-marketing.
+Edit target: the supplied cream-and-gold portrait Happy Diwali card with marigolds and lit brass diyas.
+Primary request: Retain this SAME elegant design and replace its short quote with a carefully typeset, shortened heartfelt message of gratitude to the Skillflow Learning team from the founders. Produce a finished, full-bleed, high-resolution portrait card in the same 2:3 aspect ratio. Keep the reference's professional human-designed elegance.
+Preserve the artwork and visual identity: softly textured warm ivory parchment background; a fine inset antique-gold rectangular border with delicate ornamental flourishes in top-right and bottom-left; the lush realistic orange and yellow marigolds, muted green leaves, delicate gold botanical twigs and small glowing decorated brass diya at top-left; the matching marigolds, foliage, gold twigs and diya at bottom-right. Preserve their appearance and diagonal corner arrangement. No purple background, arches or hanging lamps. No new decorative objects.
+Typography and layout: Keep Happy in the reference's refined warm-gold serif and Diwali in its elegant large flowing gold calligraphy, arranged as a clear two-line title. Move the title modestly upward within the central cream field and reduce it only enough to make room for the message. Keep the original slim gold floral divider beneath the heading. Set the message in a tasteful, very legible medium-size warm dark-brown serif, center-aligned, in three short prose blocks. Use deliberate line breaks, generous leading, balanced spacing and comfortable margins. All words must be sharp and accurately spelled, not tiny. Avoid collisions with the flowers, flames, leaves or frame. The body, sign-off and final motto must fit within the clear center field above and beside the lower-right flowers; intelligently reflow the text to achieve this. Keep the flowers in the corners and the central cream field calm. The final motto can use two centered lines. The name in the opening salutation is part of the message; retain the requested founders sign-off as well.
+Exact text to render, without markdown, asterisks or emojis:
+Happy
+Diwali
+
+To our wonderful team at Skillflow Learning,
+
+Thank you for your dedication, hard work and commitment. Like every diya, each of you brings a unique light to our journey and makes our team stronger.
+
+May this Diwali bring you and your family happiness, peace, prosperity and bright new beginnings.
+
+Keep growing, keep shining and spreading positivity!
+
+Warm regards,
+Founders
+Skillflow Learning
+
+Together, Let's Shine Brighter
+and Grow Bigger!
+
+Make the founders sign-off refined and the closing motto tastefully italic, with visible hierarchy. Preserve the exact name Skillflow Learning and the closing motto. No additional text, date, time, address, website, logos, watermark, mockup, excessive glow or dense decoration. The old short quote must be completely removed. Flat frontal card artwork only, not a photo of a printed card.

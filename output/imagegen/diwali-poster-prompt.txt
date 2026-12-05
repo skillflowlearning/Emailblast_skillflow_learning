@@ -1,0 +1,20 @@
+Created using built-in imagegen.
+
+Use case: ads-marketing.
+Asset type: finished premium Diwali greeting poster, portrait 5:6, high resolution.
+Input image: the attached image is a visual/style reference, especially for the central "HAPPY Diwali" lettering. Create a fresh, original photographic festive arrangement and polished poster, not a stock-photo duplicate.
+Primary request: A warm, elegant, professionally art-directed Diwali poster with the user's exact new copy. Human-designed quality: beautiful optical alignment, deliberate font pairing, airy spacing, restrained ornament and excellent readable type.
+
+Visual direction: warm ivory and champagne-gold interior framed by graceful Indian scalloped arches. Rich amber diya glow, natural soft shadows, subtle bokeh. A tasteful cluster of brass lanterns, pale ceramic vase with delicate flowering branches and orange marigolds to the lower left; deep rust silk with gold embroidery and a brass tray of glowing terracotta diyas across the foreground; an understated brass bowl of floating petals at lower right. Fine gold hanging diya motifs at upper right. Keep a generous uncluttered light cream area through the center, with decor framing rather than interfering with text. Photorealistic natural material texture and refined editorial still-life lighting.
+
+Typography and placement:
+Top center, a small elegant serif headline: "We're Celebrating!"
+Center hero: "HAPPY" in small widely tracked dark-gold uppercase above the much larger ornate calligraphic serif "Diwali". Match the reference's "Happy Diwali" lettering as closely as possible: sweeping flourished capital D, elegant contrasting thick/thin strokes, warm burnished-gold gradient, flame integrated above the first i, decorative rising loop toward final letters. This hero is the main focal point and must remain the same wording and recognizably same lettering treatment as the reference.
+A subtle lotus and fine line ornament below.
+Below the hero, a legible elegant dark brown serif text block with the exact words, balanced across three lines:
+"May this Diwali bring new opportunities,
+bright beginnings, and endless success."
+Then a little breathing space and the closing greeting in clearly readable elegant type, across two lines if needed:
+"Wishing You a Bright & Prosperous Diwali!"
+
+Constraints: All supplied words must be spelled correctly and rendered verbatim; headline punctuation and the closing ampersand and exclamation mark must be accurate. Do not include any of the reference's other copy. No extra slogans, no brand/logo, no watermark, no stock credit, no gibberish lettering. Lettering must be crisp and intentional; body and closing greeting sufficiently large for phone viewing. Keep ornaments restrained and composition premium, not crowded.

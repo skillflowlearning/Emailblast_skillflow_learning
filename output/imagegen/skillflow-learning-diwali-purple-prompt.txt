@@ -1,0 +1,13 @@
+Mode: Built-in ImageGen, reference image edit
+
+Use case: precise-object-edit / ads-marketing.
+Edit target: the attached purple-and-white Diwali Dinner Party invitation card. Produce a finished portrait greeting card with the SAME design as this supplied image, same aspect ratio approximately 1200:1691, full bleed and high resolution. This is a text replacement and typographic reflow, not a redesign.
+Preserve: the exact deep aubergine purple background; very large pure-white scalloped Indian arch-shaped central panel; thin orange hanging strings and little flat illustrated orange/gold diyas at both sides; cropped pale beige mandala line art in the two bottom corners; the large flat purple, orange and yellow diya on a rangoli in the lower white panel. Preserve their placements, shapes, proportions and restrained flat illustration aesthetic. Keep clean edges, flat solid fills, refined typography and generous whitespace, as in the supplied card. No paper texture, 3D rendering, glows, extra border or new ornaments.
+Replace ALL existing typography and invitation information with just the following heading and single paragraph:
+Heading (two lines):
+"Happy"
+"Diwali"
+Paragraph (verbatim, as ONE continuous paragraph that is naturally line-wrapped, not multiple separate message blocks):
+"Skillflow Learning wishes you and your family a happy Diwali filled with light, happiness and success. May this festival bring bright ideas, new beginnings and endless opportunities to learn and grow."
+Layout: place Happy in the reference's elegant flowing burnt-orange calligraphic style, moderately sized, above Diwali. Diwali must use the reference's large sophisticated dark-purple high-contrast serif typography. Center the heading in the upper half of the white panel. Put the paragraph centered below the heading in the reference's thin, clean, easy-to-read purple sans-serif type. Set it as one balanced block about 6 to 7 short lines, with comfortable line spacing and ample side margins; ensure text doesn't touch hanging diyas. Use consistent body text weight and size including the words Skillflow Learning, which must appear ONLY within that paragraph, never as a separate logo, brand heading, footer or sign-off. Balance the newly opened whitespace thoughtfully while keeping the large bottom diya and white arch intact. All spelling must be exact and legible.
+Remove completely: Dinner Party, Celebrate the festival of lights with hearts full of happiness, Join us, date, year, time, address, event details, website, separate sender, logo, watermarks and all other original wording. The output contains ONLY Happy Diwali plus the exact single paragraph above. Keep this simple, elegant, professional and very close to the supplied reference design.

@@ -1,0 +1,34 @@
+Mode: Built-in ImageGen, reference image editing
+
+Initial full-content design prompt:
+Use case: ads-marketing / precise-object-edit.
+Edit target: the supplied cream-and-gold Skillflow Learning Diwali card.
+Primary request: Re-typeset this card with the user's FULL EXACT MESSAGE below, keeping the same cream-gold floral design, with a more formal, professionally art-directed corporate greeting layout. The user says SAME AS IS: do not paraphrase, shorten, omit, duplicate or rewrite ANY sentence. Formality must come from typography, spacing, alignment and hierarchy. Include the restored closing motto because it is present in this latest message.
+Preserve visual design: warm ivory parchment; delicate inset antique-gold line frame and restrained corner flourishes; detailed realistic orange/yellow marigolds, muted green leaves and fine gold botanical sprigs around a lit brass diya in the upper-left; matching marigolds and lit brass diya in the lower-right. Keep diagonal corner placement, exact warm palette and elegant handmade festive mood. No purple, no arches, no new ornamental motifs, no mockup. Keep 2:3 portrait card aspect ratio, render as high-resolution crisp artwork.
+Layout: This is a longer corporate letter greeting, so use an elegant, compact heading and generous but efficient typography. Happy in refined gold serif above Diwali! in flowing gold calligraphy, modestly smaller than in the reference to make space for the full text. Keep one slim gold floral divider beneath it. Use a consistent dark warm-brown, highly readable serif typeface for the body, at a comfortable print-reading size. Lay out ALL FIVE body paragraphs as a single neatly left-aligned central column with a clean left edge and natural ragged right edge, about 72% of the canvas width, with subtle paragraph gaps and comfortable line spacing. Do not fully justify or create stretched spaces. The body should occupy the clear parchment below the heading, roughly the middle 35%-68% of card height, with efficient line wrapping. Avoid orphans. Do not let text overlap flowers, foliage, diyas or frame. All five paragraphs must fit and remain readable.
+Below, place a small, refined, clearly separated sign-off with Warm regards, then Founders, then Skillflow Learning, each on its own line. Founders can be subtly italic. Finish with the exact quoted motto in elegant italic serif, split over two balanced lines if necessary; place it in the clear lower center-left cream area so the bottom-right flowers do not overlap it. Do not make the motto larger than the main body. Preserve good hierarchy and deliberate breathing room. No salutation "To our wonderful team" and no leftover shortened text from the edit target.
+Text to render verbatim (newlines between paragraphs indicate paragraph breaks; naturally wrap each paragraph as needed; omit chat emojis and markdown asterisks but preserve all prose, commas, periods and exclamation mark):
+Happy Diwali!
+
+May this festival of lights bring happiness, prosperity, and endless opportunities into your life.
+
+As we celebrate the victory of light over darkness, we want to take a moment to express our heartfelt gratitude to the wonderful people of Skillflow Learning.
+
+Your dedication, hard work, and commitment have been the driving force behind our journey.
+
+Just as every diya adds light to the world, each one of you brings unique energy, ideas, and value to our organization.
+
+May this Diwali illuminate new beginnings, inspire greater achievements, and fill your lives with success, peace, and prosperity.
+
+Warm regards,
+Founders
+Skillflow Learning
+
+"Together, Let's Shine Brighter and Grow Bigger!"
+Constraints: Absolutely all five body paragraphs above, the founders' sign-off, and the quoted final motto must appear completely and accurately. No wording from the previous shortened card may survive unless it is in the exact supplied text. No extra words or headlines, no dates, time, address, website, logos or watermark. The final result should look carefully typeset by a professional greeting-card designer.
+
+Final targeted edit prompt:
+Use case: precise-object-edit.
+Edit the supplied formal cream-and-gold Diwali card with the five long body paragraphs. Make ONLY one very small local correction: remove the redundant small dark-brown body-text line "Happy Diwali!" that appears at the left edge of the prose column, directly below the gold ornamental divider and above the paragraph beginning "May this festival of lights". Erase ONLY that small duplicate line, restoring the parchment texture seamlessly.
+CRITICAL: Keep the LARGE gold Happy / Diwali! heading at the top exactly unchanged. Do not remove or alter it. Keep the gold divider unchanged.
+Preserve EVERY other pixel and ALL other words as closely as possible: all five paragraphs, every word and punctuation mark, the Warm regards / Founders / Skillflow Learning sign-off, and the exact quoted Together, Let's Shine Brighter and Grow Bigger! motto. Keep the same font sizes, wrapping, line spacing, alignment and positions. Do not reflow or move text. Preserve all marigolds, leaves, botanical details, diyas, border, parchment texture, colors, 2:3 canvas proportions and lighting exactly. Add nothing. Return the complete final card with the redundant small line deleted and its area left as clean textured cream parchment.

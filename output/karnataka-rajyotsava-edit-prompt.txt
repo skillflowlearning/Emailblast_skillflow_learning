@@ -1,0 +1,24 @@
+Method: built-in image_gen image editing.
+Source: user-supplied Karnataka Rajyotsava poster.
+
+Final prompt:
+Use case: compositing / precise-object-edit.
+Asset type: finished Karnataka Rajyotsava celebration poster, portrait 4:5.
+Input image 1 is the edit target. Edit the supplied poster into a refreshed, polished design, preserving its Karnataka celebration and recognizable heritage theme.
+
+Primary requests:
+- Completely remove the green Yoga Kulam Academy logo at the top, all associated brand name/tagline/registered mark, and the www.yogakulam.com website at the bottom. Cleanly reconstruct those areas. Do not replace them with any branding, URL, QR code or watermark.
+- Tastefully change the layout, typography, background and arrangement of the existing collage enough that this looks like a thoughtfully composed new edition, while still recognizably serving the same festival greeting.
+- Aim for a skilled human graphic designer's restrained editorial poster: authentic photographic cutouts, clean typesetting, realistic textures, balanced spacing, natural colour grading.
+
+Composition:
+Warm ivory subtly textured paper background, very faint architectural linework in the distance. Replace the existing rounded border and dotted corners with discreet red and mustard-yellow corner accents. Move the greeting upward into the cleared logo space so the top feels deliberately balanced. Bold clean deep-red KARNATAKA headline, smaller charcoal RAJYOTSAVA beneath, generous tracking and neat alignment, no heavy shadows or gradients. Small date line, calm spacing. Keep the same main Karnataka silhouette and heritage photo-collage concept in the lower two-thirds, but gently rearrange and simplify overlapping pieces. Give the Gomateshwara statue, Mysore Palace, Hampi stone chariot and Yakshagana performer clearer visual separation. Keep the Kannada red-and-yellow ribbon, with a restrained natural fabric curve integrated into the collage instead of the huge glossy swoosh. Keep authentic recognizable landmark architecture and performer clothing, correct proportions, believable skin and hands, natural stone detail. Use consistent light and subtle grounding shadows. Remove tiny indistinct royal portraits if needed for a cleaner collage. Keep comfortable margins around the artwork and an uncluttered blank footer.
+
+Render exactly this English text, and no other text:
+"Happy"
+"KARNATAKA"
+"RAJYOTSAVA"
+"1 NOVEMBER"
+"Celebrating the spirit of Kannada heritage."
+
+Constraints: retain the festive red/yellow palette and Karnataka cultural theme; warm, dignified and celebratory. Legible professional typography. No logo anywhere. No academy name. No website. No watermarks. No invented gibberish. No exaggerated 3D lettering, no synthetic glow, no glossy plastic faces, no ornate AI flourishes, no distorted buildings, limbs or costumes. Deliver one finished high-resolution portrait poster.

@@ -1,0 +1,17 @@
+Mode: Built-in ImageGen
+
+Use case: ads-marketing.
+Asset type: finished Diwali greeting card for Skillflow Learning, portrait 4:5 composition, sharp high-resolution artwork, flat full-bleed graphic ready to share, not a photograph of a card.
+Primary request: Create a fresh, beautifully art-directed Happy Diwali greeting that looks crafted by an experienced human graphic designer. The user's reference has a festive red background, gold lanterns, marigolds and diyas; keep that warm Indian festive spirit but create a noticeably different composition, ornaments and typography. This is Diwali, not Choti Diwali.
+Scene/backdrop: rich muted vermilion fading subtly into deep wine red with fine tactile handmade-paper grain. Delicate antique-gold double-line frame with modest ornamental corners and generous inner margins. A short, loosely draped marigold-and-leaf garland occupies only the upper left edge; one finely illustrated gold and saffron hanging lantern near the upper right balances it, without interfering with text. Avoid a dense decorative top border.
+Composition: coherent editorial hierarchy, generous calm space around center-aligned typography. Small widely spaced uppercase WISHING YOU A above an elegant large cream serif Happy, followed by oversized custom ivory calligraphy Diwali, with beautiful smooth letterforms and careful optical spacing. Short supportive message beneath, two balanced lines in a very readable refined typeface. Sender at the lower center, above the illustration, with small From and clearly readable Skillflow Learning in medium-weight type. The lower quarter contains a lush but restrained hand-painted terracotta diya with a warm natural golden flame, delicate gold detailing, loosely scattered orange marigold flowers and petals, and a partial subtle rangoli. Give the illustration sophisticated Indian editorial-illustration detail and warm highlights, not plastic 3D rendering. Very faint tone-on-tone mandala fragments cropped at lower corners. Handcrafted composition with intentional detail and plenty of breathing room. Keep all text fully visible, unoccluded, correctly spelled.
+Text, verbatim, and no other text:
+"WISHING YOU A"
+"Happy"
+"Diwali"
+"May this festival light the way"
+"to new learning and brighter beginnings."
+"From"
+"Skillflow Learning"
+Color palette: warm vermilion and deep wine red, antique gold, soft ivory, marigold orange, tiny dark green leaf accents.
+Constraints: polished professional festive brand greeting; use the brand name exactly Skillflow Learning; do not invent a logo. All text must be accurately spelled and readable on a phone. No website, no contact details, no year, no watermark, no mockup, no extra slogans, no random pseudo-text, no side arch niches, no cylindrical pedestals, no copied layout. Avoid glitter overload, flat clipart, overcomplicated mandalas, artificial glossy 3D ornaments, generic template clutter, or excessive effects.
