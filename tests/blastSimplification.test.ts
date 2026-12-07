@@ -408,3 +408,170 @@ test('Send test sends real [TEST] mail up to 4 addresses with per-address result
     else process.env.NEXT_PUBLIC_APP_URL = prevAppUrl;
   }
 });
+
+test('Single-domain launch is allowed after consent, blocked without consent or with zero active mailboxes', () => {
+  const prevMode = process.env.BLAST_PROVIDER_MODE;
+  process.env.BLAST_PROVIDER_MODE = 'live';
+  try {
+    const now = Date.now();
+    const ws = emptyWorkspace('owner-single');
+    ws.domains.push({
+      id: 'skillflowlearning.in',
+      name: 'skillflowlearning.in',
+      registeredDomain: 'skillflowlearning.in',
+      verificationToken: 'tok',
+      verifiedAt: now,
+      dns: { checkedAt: now, ownership: true, mx: true, spf: true, dkim: true, dmarc: true, issues: [] },
+      dkimSelector: 'google',
+      dailyBudget: 90,
+      status: 'active',
+      flaggedMailboxCount: 0,
+    });
+    ws.connections.push(
+      { id: 'sender:team@skillflowlearning.in', email: 'team@skillflowlearning.in', role: 'sender', refreshToken: 'enc', scopes: [], connectedAt: now },
+      { id: 'seed:seed@gmail.com', email: 'seed@gmail.com', role: 'seed', refreshToken: 'enc', scopes: [], connectedAt: now },
+    );
+    ws.mailboxes.push({
+      id: 'team@skillflowlearning.in',
+      email: 'team@skillflowlearning.in',
+      connectionId: 'sender:team@skillflowlearning.in',
+      displayName: 'Team',
+      domainId: 'skillflowlearning.in',
+      dailyCap: 20,
+      sentToday: 0,
+      totalSent: 0,
+      bouncesCount: 0,
+      bounceRate: 0,
+      recentSeedPlacements: [],
+      assignedRecipientCount: 0,
+      status: 'active',
+      health: { status: 'healthy', checkedAt: now, placement: 'inbox' },
+      healthPassedAt: now,
+    });
+
+    const baseBody = {
+      name: 'One Domain Campaign',
+      subject: 'Hello',
+      body: 'Check https://skillflowlearning.in',
+      senderName: 'SkillFlow',
+      businessAddress: '12 MG Road',
+      optOutText: 'Reply STOP',
+      providerMode: 'live',
+      recipients: [{ email: 'user1@example.com' }, { email: 'user2@example.com' }],
+      mailboxIds: ['team@skillflowlearning.in'],
+    };
+
+    // Without acknowledgeSingleDomainRisk, launch throws warning asking for confirmation
+    assert.throws(() => createCampaign(ws, baseBody), /at least two different|Confirm/);
+
+    // Zero active mailboxes is ALWAYS blocked even with acknowledgeSingleDomainRisk
+    assert.throws(
+      () => createCampaign(ws, { ...baseBody, mailboxIds: [], acknowledgeSingleDomainRisk: true }),
+      /at least one active sending mailbox/,
+    );
+
+    // With acknowledgeSingleDomainRisk: true, single-domain launch succeeds
+    const id = createCampaign(ws, { ...baseBody, acknowledgeSingleDomainRisk: true });
+    assert.equal(ws.campaigns[id].state.campaign.status, 'running');
+    assert.equal(ws.campaigns[id].state.recipients.length, 2);
+  } finally {
+    if (prevMode === undefined) delete process.env.BLAST_PROVIDER_MODE;
+    else process.env.BLAST_PROVIDER_MODE = prevMode;
+  }
+});
+
+test('Single-mailbox campaign pauses safely on flag without losing recipients, then resumes after cooldown recovery', async () => {
+  const prevMode = process.env.BLAST_PROVIDER_MODE;
+  process.env.BLAST_PROVIDER_MODE = 'live';
+  try {
+    const now = Date.now();
+    const store = new MemoryStore();
+    const id = await store.transact('owner-recover', (ws) => {
+      ws.domains.push({
+        id: 'skillflowlearning.in',
+        name: 'skillflowlearning.in',
+        registeredDomain: 'skillflowlearning.in',
+        verificationToken: 'tok',
+        verifiedAt: now,
+        dns: { checkedAt: now, ownership: true, mx: true, spf: true, dkim: true, dmarc: true, issues: [] },
+        dkimSelector: 'google',
+        dailyBudget: 90,
+        status: 'active',
+        flaggedMailboxCount: 0,
+      });
+      ws.connections.push(
+        { id: 'sender:team@skillflowlearning.in', email: 'team@skillflowlearning.in', role: 'sender', refreshToken: 'enc', scopes: [], connectedAt: now },
+        { id: 'seed:seed@gmail.com', email: 'seed@gmail.com', role: 'seed', refreshToken: 'enc', scopes: [], connectedAt: now },
+      );
+      ws.mailboxes.push({
+        id: 'team@skillflowlearning.in',
+        email: 'team@skillflowlearning.in',
+        connectionId: 'sender:team@skillflowlearning.in',
+        displayName: 'Team',
+        domainId: 'skillflowlearning.in',
+        dailyCap: 20,
+        sentToday: 0,
+        totalSent: 0,
+        bouncesCount: 0,
+        bounceRate: 0,
+        recentSeedPlacements: [],
+        assignedRecipientCount: 0,
+        status: 'active',
+        health: { status: 'healthy', checkedAt: now, placement: 'inbox' },
+        healthPassedAt: now,
+      });
+
+      const campId = createCampaign(ws, {
+        name: 'Single Mailbox Pause & Recover',
+        subject: 'Hello',
+        body: 'Message body',
+        senderName: 'SkillFlow',
+        businessAddress: '12 MG Road',
+        optOutText: 'Reply STOP',
+        providerMode: 'live',
+        acknowledgeSingleDomainRisk: true,
+        recipients: [{ email: 'r1@example.com' }, { email: 'r2@example.com' }],
+        mailboxIds: ['team@skillflowlearning.in'],
+      });
+
+      // Simulate single mailbox paused due to 2-of-3 spam placement with no spare
+      const saved = ws.campaigns[campId];
+      saved.state.mailboxes[0].status = 'paused';
+      saved.state.mailboxes[0].healthFlaggedAt = now;
+      saved.state.mailboxes[0].cooldownUntil = now - 1000; // cooldown expired
+      saved.state.mailboxes[0].pauseReason = '2 of the last 3 seed results landed in Spam';
+      saved.state.campaign.status = 'alert_paused';
+      saved.state.campaign.rootCauseHint = 'No healthy mailbox or spare available (2 of the last 3 seed results landed in Spam). Campaign paused safely until a mailbox recovers.';
+      ws.mailboxes[0] = { ...ws.mailboxes[0], ...saved.state.mailboxes[0] };
+      return campId;
+    });
+
+    // Pending recipients must remain untouched while paused
+    let ws = await store.read('owner-recover');
+    assert.equal(ws.campaigns[id].state.campaign.status, 'alert_paused');
+    assert.equal(ws.campaigns[id].state.recipients.filter((r) => r.status === 'pending').length, 2);
+
+    // Run automatic cooldown recovery probe -> passes in inbox -> campaign auto-resumes!
+    const worker = new BackgroundWorker(store, undefined, {
+      provider: { async sendEmail() { return { success: true, messageId: 'rec-probe-1' }; } },
+      checker: { async checkSeedPlacement(seedEmail, campaignId, mailboxId) { return { seedEmail, campaignId, mailboxId, placement: 'inbox', timestamp: Date.now() }; } },
+    });
+
+    await worker.processOwner('owner-recover'); // queues & sends recovery probe
+    await store.transact('owner-recover', (w) => {
+      w.healthJobs[0].dueAt = Date.now() - 1000;
+      w.nextDueAt = Date.now() - 1000;
+    });
+    await worker.processOwner('owner-recover'); // checks recovery probe -> inbox -> restores & resumes campaign
+
+    ws = await store.read('owner-recover');
+    assert.equal(ws.mailboxes[0].status, 'active');
+    assert.equal(ws.mailboxes[0].dailyCap, 8);
+    assert.equal(ws.campaigns[id].state.campaign.status, 'running');
+    assert.equal(ws.campaigns[id].state.campaign.rootCauseHint, undefined);
+    assert.equal(ws.campaigns[id].state.recipients.filter((r) => r.status === 'pending').length, 2);
+  } finally {
+    if (prevMode === undefined) delete process.env.BLAST_PROVIDER_MODE;
+    else process.env.BLAST_PROVIDER_MODE = prevMode;
+  }
+});

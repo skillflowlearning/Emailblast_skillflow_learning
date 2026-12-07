@@ -51,18 +51,44 @@ export async function checkDomain(domain: DomainRecord) {
   return { checkedAt: Date.now(), ownership, mx, spf, dkim, dmarc,
     issues: [!ownership && 'Ownership TXT record missing', !mx && 'MX records missing', !spf && 'A single SPF record including Google Workspace is required', !dkim && 'DKIM public key not found for this selector', !dmarc && 'Valid DMARC record missing'].filter(Boolean) as string[] };
 }
-export function launchIssues(workspace: Workspace, mailboxIds: string[], now = Date.now()): string[] {
+export function launchChecks(workspace: Workspace, mailboxIds: string[], now = Date.now()): { blockers: string[]; warnings: string[] } {
   const senders = workspace.mailboxes.filter((m) => mailboxIds.includes(m.id) && m.status === 'active');
   const domains = workspace.domains.filter((domain) => senders.some((m) => m.domainId === domain.id));
-  const issues: string[] = [];
-  if (new Set(domains.map((d) => d.registeredDomain)).size < 2) issues.push('Automatic domain failover requires at least two different verified registered sending domains.');
-  if (!senders.length) issues.push('Connect and health-check at least one active sending mailbox.');
+  const blockers: string[] = [];
+  const warnings: string[] = [];
+
+  if (!senders.length) blockers.push('Connect and health-check at least one active sending mailbox.');
+  for (const domain of domains) {
+    if (!domain.verifiedAt || domain.dns?.issues.length || !domain.dns || now - domain.dns.checkedAt > 86400000 || domain.status === 'paused') {
+      blockers.push(`${domain.name}: fresh ownership, MX, SPF, DKIM, and DMARC checks are required.`);
+    }
+  }
+  for (const mailbox of senders) {
+    if (mailbox.health?.status !== 'healthy' || now - (mailbox.health.checkedAt || 0) > 86400000
+      || !workspace.connections.some((c) => c.id === mailbox.connectionId && !c.revoked)) {
+      blockers.push(`${mailbox.email}: connect Google Workspace and pass a fresh seed health check.`);
+    }
+  }
+  if (!workspace.connections.some((c) => c.role === 'seed' && !c.revoked && !senders.some((m) => m.email === c.email))) {
+    blockers.push('Connect a separate Google seed inbox you own.');
+  }
+
+  if (new Set(domains.map((d) => d.registeredDomain)).size < 2) {
+    warnings.push('Automatic domain failover is recommended and requires at least two different verified registered sending domains.');
+  }
   if (!workspace.mailboxes.some((m) => m.status === 'spare' && m.health?.status === 'healthy' && now - (m.health.checkedAt || 0) < 86400000
     && workspace.domains.some((d) => d.id === m.domainId && d.verifiedAt && d.dns && !d.dns.issues.length && now - d.dns.checkedAt < 86400000 && d.status !== 'paused')
-    && workspace.connections.some((c) => c.id === m.connectionId && !c.revoked))) issues.push('Keep at least one connected, healthy spare mailbox available.');
-  for (const domain of domains) if (!domain.verifiedAt || domain.dns?.issues.length || !domain.dns || now - domain.dns.checkedAt > 86400000 || domain.status === 'paused') issues.push(`${domain.name}: fresh ownership, MX, SPF, DKIM, and DMARC checks are required.`);
-  for (const mailbox of senders) if (mailbox.health?.status !== 'healthy' || now - (mailbox.health.checkedAt || 0) > 86400000
-    || !workspace.connections.some((c) => c.id === mailbox.connectionId && !c.revoked)) issues.push(`${mailbox.email}: connect Google Workspace and pass a fresh seed health check.`);
-  if (!workspace.connections.some((c) => c.role === 'seed' && !c.revoked && !senders.some((m) => m.email === c.email))) issues.push('Connect a separate Google seed inbox you own.');
-  return [...new Set(issues)];
+    && workspace.connections.some((c) => c.id === m.connectionId && !c.revoked))) {
+    warnings.push('Keeping at least one connected, healthy spare mailbox is recommended for automatic failover.');
+  }
+
+  return {
+    blockers: [...new Set(blockers)],
+    warnings: [...new Set(warnings)],
+  };
+}
+
+export function launchIssues(workspace: Workspace, mailboxIds: string[], now = Date.now()): string[] {
+  const { blockers, warnings } = launchChecks(workspace, mailboxIds, now);
+  return [...new Set([...blockers, ...warnings])];
 }

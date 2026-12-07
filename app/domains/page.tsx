@@ -133,7 +133,7 @@ export default function DomainsPage() {
       <a href="/setup" className="underline font-medium">Follow the setup steps</a>
     </div>}
     <Card><CardHeader><CardTitle>1. Add sending domains</CardTitle></CardHeader><CardContent className="space-y-4">
-      <p className="text-sm text-gray-500">Automatic domain failover needs two different registered domains. Adding six mailboxes to one domain does not create a second domain.</p>
+      <p className="text-sm text-gray-500">One verified domain is enough to send. Adding a second registered domain and a spare mailbox is recommended for automatic domain failover (six mailboxes on one domain share the same domain).</p>
       <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); action({ action: 'add-domain', name }); }}>
         <Input aria-label="Sending domain" placeholder="skillflowlearning.org" value={name} onChange={(event) => setName(event.target.value)} />
         <Button disabled={busy || !name.trim()}>Add domain</Button>

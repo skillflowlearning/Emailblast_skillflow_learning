@@ -37,7 +37,7 @@ Saved campaigns use each user's connected Google OAuth accounts. The legacy dele
 - Two distinct flagged mailboxes pause their domain for 72h. Only pending recipients transfer to healthy senders/spares; sent or uncertain deliveries never transfer.
 - Bounce rate above 3% after at least 50 sends pauses the mailbox. Failed signal checks cannot count as healthy.
 - Recovery requires a fresh passing probe after cooldown, explicit activation and starts at 8/day.
-- Protected live launch requires two different registered sending domains, healthy connected senders, a separate owned seed inbox and a healthy spare. Six mailboxes or subdomains under one registered domain cannot satisfy the two-domain requirement. A domain's mailboxes share its sending budget.
+- Live launch requires at least one verified sending domain, healthy connected sender(s), and a separate owned seed inbox. Two different registered sending domains and a healthy spare mailbox are recommended for automatic domain failover (single-domain campaigns require user confirmation and pause safely if flagged). Six mailboxes or subdomains under one registered domain share that domain's sending budget.
 - Replies and signed unsubscribe requests persist to the owner's suppression list. Emergency stop persists across restarts.
 
 ## Server design and limits

@@ -319,8 +319,10 @@ export class BlastEngine {
       const hasHealthyPool = state.mailboxes.some((m) => (m.status === 'active' || m.status === 'spare') && state.domains.some((d) => d.id === m.domainId && d.status !== 'paused'));
       if ((!hasHealthyPool || !result.hasFreeCapacity) && state.campaign.status === 'running' && state.recipients.some((r) => r.status === 'pending')) {
         state.campaign.status = 'alert_paused';
+        const flagged = state.mailboxes.filter((m) => m.healthFlaggedAt !== undefined);
+        const reasonDetail = flagged.length === 1 && flagged[0].pauseReason ? ` (${flagged[0].pauseReason})` : '';
         state.campaign.rootCauseHint = !hasHealthyPool
-          ? 'No healthy mailbox or spare available. Campaign paused safely until a mailbox recovers.'
+          ? `No healthy mailbox or spare available${reasonDetail}. Campaign paused safely until a mailbox recovers.`
           : this.analyzeRootCause(state.mailboxes);
       }
     }

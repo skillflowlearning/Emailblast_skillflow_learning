@@ -665,10 +665,40 @@ export class BackgroundWorker {
     for (const saved of Object.values(ws.campaigns)) {
       if (saved.state.simulationMode) continue;
       if (['running', 'alert_paused'].includes(saved.state.campaign.status)) {
+        const idx = saved.state.mailboxes.findIndex((m) => m.id === mbx.id);
+        if (idx !== -1) {
+          saved.state.mailboxes[idx] = { ...mbx };
+        }
         saved.state.events.unshift({
           id: randomUUID(), campaignId: saved.state.campaign.id, timestamp: now, level: 'success',
           title: 'Mailbox Auto-Recovered', description: `${mbx.email}: ${reason}.`, mailboxId: mbx.id, domainId: mbx.domainId,
         });
+        const hasUncertainAttempt = Object.values(ws.attempts).some(
+          (attempt) => attempt.campaignId === saved.state.campaign.id && ['unknown', 'dispatching'].includes(attempt.status),
+        );
+        const hasSendingRecipient = saved.state.recipients.some((r) => r.status === 'sending');
+        const hasPendingRecipient = saved.state.recipients.some((r) => r.status === 'pending');
+        const holdReason = saved.state.campaign.rootCauseHint || '';
+        const blockedByReview = /uncertain|suppression|transport failed|delayed signals/i.test(holdReason);
+        if (
+          saved.state.campaign.status === 'alert_paused' &&
+          !ws.killSwitch &&
+          !hasUncertainAttempt &&
+          !hasSendingRecipient &&
+          !saved.state.delayedSignalMailboxes.length &&
+          !blockedByReview &&
+          hasPendingRecipient
+        ) {
+          saved.state.campaign.status = 'running';
+          saved.state.campaign.rootCauseHint = undefined;
+          saved.state.campaign.updatedAt = now;
+          saved.state.events.unshift({
+            id: randomUUID(), campaignId: saved.state.campaign.id, timestamp: now, level: 'info',
+            title: 'Campaign Auto-Resumed',
+            description: `${mbx.email} passed cooldown recovery; campaign resumed safely at ${mbx.dailyCap}/day.`,
+            mailboxId: mbx.id, domainId: mbx.domainId,
+          });
+        }
       }
     }
     console.info('[cooldown-recovery] mailbox restored:', { mailboxId: mbx.id, jobId: job.id, dailyCap: mbx.dailyCap, placement });

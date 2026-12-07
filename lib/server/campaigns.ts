@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { BlastEngine, EngineState } from '../services/blastEngine';
 import type { BlastDomain, BlastMailbox, Campaign, Recipient } from '../types/blast';
 import { BLAST_CONFIG } from '../config/blastConfig';
-import { launchIssues } from './domains';
+import { launchChecks } from './domains';
 import type { WorkspaceStore, Workspace } from './model';
 import { recalculateDue } from './schedule';
 
@@ -50,8 +50,11 @@ export function createCampaign(workspace: Workspace, body: Record<string, unknow
     domains = fleet.domains;
     mailboxes = fleet.mailboxes;
   } else {
-    const issues = launchIssues(workspace, selected);
-    if (issues.length) throw new Error(issues.join(' '));
+    const { blockers, warnings } = launchChecks(workspace, selected);
+    if (blockers.length) throw new Error(blockers.join(' '));
+    if (warnings.length && body.acknowledgeSingleDomainRisk !== true) {
+      throw new Error(`${warnings.join(' ')} Confirm that you understand single-domain pausing before starting.`);
+    }
     if (process.env.NODE_ENV === 'production' && !process.env.BLAST_TASKS_QUEUE) throw new Error('Configure the authenticated background queue before live launch.');
     // A mailbox cannot be driven by two campaigns at once; its health/timing window is shared.
     if (Object.values(workspace.campaigns).some((saved) => !saved.state.simulationMode && ['running', 'scheduled', 'paused', 'alert_paused'].includes(saved.state.campaign.status))) throw new Error('Finish the existing live campaign before starting another. Mailbox quotas and health are shared.');

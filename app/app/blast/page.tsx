@@ -190,6 +190,7 @@ export default function BlastPage() {
   const [startError, setStartError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(false);
   const [consent, setConsent] = useState(false);
+  const [ackSingleDomainRisk, setAckSingleDomainRisk] = useState(false);
   const [activeCampaignData, setActiveCampaignData] = useState<{
     savedCampaignId?: string;
     initialEngineState?: EngineState;
@@ -522,6 +523,29 @@ export default function BlastPage() {
     }
   };
 
+  const readyDomainsCount = useMemo(
+    () =>
+      new Set(
+        readyMailboxes.map(
+          (m) => domains.find((d) => d.id === m.domainId)?.registeredDomain || m.domainId,
+        ),
+      ).size,
+    [readyMailboxes, domains],
+  );
+
+  const hasHealthySpare = useMemo(
+    () =>
+      effectiveMailboxes.some(
+        (m) =>
+          m.status === 'spare' &&
+          m.health?.status === 'healthy' &&
+          domains.some((d) => d.id === m.domainId && d.status !== 'paused'),
+      ),
+    [effectiveMailboxes, domains],
+  );
+
+  const needsSingleDomainConsent = readyCount > 0 && (readyDomainsCount < 2 || !hasHealthySpare);
+
   // ── Step 5: Estimated Finish Date & Start Campaign ────────────────────
   const startTimestamp = useMemo(() => {
     if (scheduleMode === 'now') return Date.now();
@@ -553,6 +577,10 @@ export default function BlastPage() {
 
     if (!consent) {
       setStartError('Please tick the permission checkbox before starting.');
+      return;
+    }
+    if (needsSingleDomainConsent && !ackSingleDomainRisk) {
+      setStartError('Please tick "I understand" to confirm single-domain sending.');
       return;
     }
     if (validRecipients.length === 0) {
@@ -596,6 +624,7 @@ export default function BlastPage() {
         recipients: validRecipients,
         mailboxIds: readyMailboxes.map((m) => m.id),
         mailboxCaps: editedCaps,
+        acknowledgeSingleDomainRisk: needsSingleDomainConsent ? ackSingleDomainRisk : true,
         ...(scheduleMode === 'later' ? { scheduledAt: Date.parse(scheduledDateTime) } : {}),
       };
 
@@ -1630,6 +1659,40 @@ export default function BlastPage() {
               </div>
             )}
 
+            {/* Single-domain / no-spare warning with I understand confirmation */}
+            {needsSingleDomainConsent && (
+              <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 space-y-3">
+                <div className="flex items-start gap-2.5 text-xs sm:text-sm text-amber-900 dark:text-amber-200">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <div className="space-y-1 leading-relaxed">
+                    <p>
+                      {readyDomainsCount < 2
+                        ? 'You are sending from one domain. If this domain or mailbox gets flagged, sending will pause automatically and will not move to another domain.'
+                        : 'You do not have a spare backup mailbox connected. If a mailbox gets flagged, remaining emails will pause or wait until a healthy mailbox recovers.'}
+                    </p>
+                    {readyDomainsCount < 2 && !hasHealthySpare && (
+                      <p className="text-xs text-amber-800 dark:text-amber-300">
+                        You also have no spare backup mailbox connected — once the mailbox recovers after cooldown, sending will resume automatically.
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 pl-6">
+                  <Checkbox
+                    id="ackSingleDomainCheck"
+                    checked={ackSingleDomainRisk}
+                    onCheckedChange={(checked) => setAckSingleDomainRisk(Boolean(checked))}
+                  />
+                  <Label
+                    htmlFor="ackSingleDomainCheck"
+                    className="text-xs sm:text-sm font-medium text-amber-950 dark:text-amber-100 cursor-pointer"
+                  >
+                    I understand
+                  </Label>
+                </div>
+              </div>
+            )}
+
             {/* Compliance Consent */}
             <div className="p-4 rounded-2xl bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 flex items-start gap-3">
               <Checkbox
@@ -1650,7 +1713,7 @@ export default function BlastPage() {
               <Button
                 size="lg"
                 onClick={handleStartCampaign}
-                disabled={!consent || isStarting || readyCount === 0}
+                disabled={!consent || (needsSingleDomainConsent && !ackSingleDomainRisk) || isStarting || readyCount === 0}
                 className="min-w-[180px] rounded-xl text-base"
               >
                 <Send className="w-4 h-4 mr-2" />

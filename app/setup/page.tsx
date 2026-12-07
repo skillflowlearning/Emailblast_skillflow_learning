@@ -4,7 +4,7 @@ export default function SetupPage() {
     <h1 className="text-3xl font-bold">SkillFlow setup guide</h1>
     <p>Local simulations already save to this computer. Run the background worker alongside the app to continue processing after a browser tab closes.</p>
     <ol className="list-decimal pl-5 space-y-5">
-      <li><strong>Buy and configure sending domains.</strong> Keep the main website separate. For automatic domain failover, use at least two different registered domains. Create independent Google Workspace mailboxes and an additional spare.</li>
+      <li><strong>Buy and configure sending domains.</strong> Keep the main website separate. One verified domain works to get started; using at least two different registered domains with a spare mailbox is recommended for automatic domain failover.</li>
       <li><strong>Configure domain email.</strong> Add domains as secondary domains in Google Workspace. Set up MX, SPF, DKIM and DMARC. Add each domain on the Domains page and copy its ownership TXT record to your DNS provider.</li>
       <li><strong>Create a Firebase/Google Cloud project.</strong> Enable Firestore and Firebase Authentication with Google sign-in. Create a web app and configure its Firebase values on the server. For production, use Firestore storage and Firebase Admin credentials through the hosting service identity.</li>
       <li><strong>Enable Gmail API and create a Google OAuth web client.</strong> Add the exact app URL and callback <code>/api/google/callback</code>. For localhost, use <code>http://localhost:3000/api/google/callback</code>. Configure client ID and secret on the server. Public Gmail read access needs Google’s verification process.</li>
