@@ -6,13 +6,10 @@ import {
   Send,
   ChevronRight,
   ChevronLeft,
-  Calendar,
   ListFilter,
   FileText,
-  Globe,
   Clock,
   ShieldCheck,
-  Plus,
   Upload,
   X,
   Download,
@@ -21,9 +18,11 @@ import {
   FileSpreadsheet,
   AlertCircle,
   Mail,
-  ShieldAlert,
-  Sliders,
   CheckCircle2,
+  Link2,
+  RefreshCw,
+  Trash2,
+  Calendar,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -40,10 +39,23 @@ import {
   BlastDomain,
   BlastMailbox,
 } from '@/lib/types/blast';
-import { blastEngine } from '@/lib/services/blastEngine';
+import type { MailboxRecord, DomainRecord } from '@/lib/server/model';
 import type { EngineState } from '@/lib/services/blastEngine';
 import { api } from '@/lib/client/api';
-import { isSuppressed } from '@/lib/services/suppression';
+import {
+  analyzeRecipients,
+  cleanRecipientTokens,
+  tokenizeRecipientInput,
+  EMAIL_REGEX,
+} from '@/lib/services/recipientCleaner';
+import {
+  computeStep3Summary,
+  mailboxSentTodayCount,
+  normalizeUrl,
+  personalizeText,
+  todayDateInTimeZone,
+  tokenizeEmailBody,
+} from '@/lib/services/emailFormatting';
 import LiveCampaignView from '@/components/blast/LiveCampaignView';
 
 const steps = [
@@ -54,8 +66,64 @@ const steps = [
   { label: 'Confirm' },
 ];
 
-const EMAIL_REGEX =
-  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+type WorkspaceResponse = {
+  domains: DomainRecord[];
+  mailboxes: MailboxRecord[];
+  connections: { id: string; email: string; role: string; revoked?: boolean }[];
+  setup: {
+    storage: string;
+    googleConfigured: boolean;
+    liveEnabled: boolean;
+    queueConfigured: boolean;
+    localWorker: boolean;
+  };
+};
+
+function getMailboxDisplayStatus(
+  mailbox: MailboxRecord,
+  domains: DomainRecord[],
+): { label: 'Active' | 'Paused' | 'Spare' | 'Not activated'; variant: 'success' | 'destructive' | 'secondary' | 'outline'; reason?: string } {
+  const domain = domains.find((d) => d.id === mailbox.domainId);
+  if (domain?.status === 'paused') {
+    return {
+      label: 'Paused',
+      variant: 'destructive',
+      reason: 'Its domain is temporarily paused for safety.',
+    };
+  }
+  if (mailbox.status === 'active' && (!mailbox.health || mailbox.health.status === 'healthy')) {
+    return { label: 'Active', variant: 'success' };
+  }
+  if (mailbox.status === 'spare') {
+    return {
+      label: 'Spare',
+      variant: 'secondary',
+      reason: 'Backup mailbox — takes over automatically if another mailbox pauses.',
+    };
+  }
+  if (mailbox.status === 'cooldown' || (mailbox.status === 'paused' && mailbox.pauseReason)) {
+    return {
+      label: 'Paused',
+      variant: 'destructive',
+      reason: mailbox.pauseReason || 'Temporarily resting after a health check issue.',
+    };
+  }
+  if (mailbox.health?.status !== 'healthy') {
+    return {
+      label: 'Not activated',
+      variant: 'outline',
+      reason: 'Needs an inbox health check and activation on the Domains page.',
+    };
+  }
+  return { label: 'Paused', variant: 'outline', reason: 'Paused on the Domains page.' };
+}
+
+function defaultScheduleInputValue(): string {
+  const d = new Date(Date.now() + 60 * 60 * 1000);
+  d.setMinutes(0, 0, 0);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 export default function BlastPage() {
   const [step, setStep] = useState(0);
@@ -70,57 +138,55 @@ export default function BlastPage() {
   const [csvParsedRows, setCsvParsedRows] = useState<Record<string, string>[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [showInvalidList, setShowInvalidList] = useState(false);
+  const [showDuplicateList, setShowDuplicateList] = useState(false);
+  const [cleanupBanner, setCleanupBanner] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // ── Step 2: Message State ─────────────────────────────────────────────
-  const [campaignName, setCampaignName] = useState('Product Launch Outreach');
-  const [subject, setSubject] = useState('Quick question regarding your email infrastructure, {{name}}');
+  const [campaignName, setCampaignName] = useState('My Email Campaign');
+  const [subject, setSubject] = useState('Quick note for {{name}}');
   const [body, setBody] = useState(
-    `Hi {{name}},\n\nI noticed your recent work in email infrastructure and wanted to connect.\n\nWe help teams manage paced sending and monitor mailbox health using seed placement checks.\n\nWould you have 10 minutes for a brief chat this week?\n\nBest regards,`
+    `Hi {{name}},\n\nI wanted to share a quick update with you.\n\nLet me know if you have any questions!\n\nBest regards,`,
   );
-  const [senderName, setSenderName] = useState('Alex Rivera');
-  const [businessAddress, setBusinessAddress] = useState('100 Innovation Way, Suite 400, San Francisco, CA 94105');
+  const [senderName, setSenderName] = useState('');
+  const [businessAddress, setBusinessAddress] = useState('');
   const [optOutLine, setOptOutLine] = useState("To unsubscribe, reply 'STOP' or click here: [Unsubscribe]");
 
-  // ── Step 3: Mailboxes & Domains State (3 domains x 3 mailboxes + 1 spare)
-  const [domains, setDomains] = useState<BlastDomain[]>(() =>
-    BLAST_CONFIG.DEFAULT_DOMAINS.map((d) => ({
-      ...d,
-      flaggedMailboxCount: 0,
-    }))
-  );
+  // Add link inline tool
+  const [showLinkBuilder, setShowLinkBuilder] = useState(false);
+  const [linkText, setLinkText] = useState('');
+  const [linkUrl, setLinkUrl] = useState('');
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const bodyTextareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const [mailboxes, setMailboxes] = useState<BlastMailbox[]>(() =>
-    BLAST_CONFIG.DEFAULT_MAILBOXES.map((m) => ({
-      ...m,
-      sentToday: 0,
-      totalSent: 0,
-      bouncesCount: 0,
-      bounceRate: 0,
-      recentSeedPlacements: [],
-      assignedRecipientCount: 0,
-    }))
-  );
-
-  const [enableRamp, setEnableRamp] = useState(true);
-  const [rampPercent, setRampPercent] = useState(BLAST_CONFIG.DEFAULT_RAMP_PERCENT);
-  const [windowStart, setWindowStart] = useState(BLAST_CONFIG.DEFAULT_SENDING_WINDOW.start);
-  const [windowEnd, setWindowEnd] = useState(BLAST_CONFIG.DEFAULT_SENDING_WINDOW.end);
-  const [newDomainName, setNewDomainName] = useState('');
-
-  // ── Step 5: Confirm & Launch State ────────────────────────────────────
-  const [providerMode, setProviderMode] = useState<'simulation' | 'live'>(
-    BLAST_CONFIG.PROVIDER_MODE || 'simulation'
-  );
-  const [testEmail, setTestEmail] = useState('');
+  // Step 2: Test Send to my own emails (up to 4)
+  const [testEmailsInput, setTestEmailsInput] = useState('');
   const [isTesting, setIsTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{
-    success: boolean;
-    messageId?: string;
-    mode?: string;
-    notice?: string;
-    error?: string;
+  const [testError, setTestError] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<{
+    fromEmail: string;
+    results: { email: string; status: 'sent' | 'failed'; messageId?: string; error?: string }[];
   } | null>(null);
+
+  // ── Step 3: Real Connected Mailboxes & Settings ───────────────────────
+  const [domains, setDomains] = useState<DomainRecord[]>([]);
+  const [mailboxes, setMailboxes] = useState<MailboxRecord[]>([]);
+  const [workspaceLoading, setWorkspaceLoading] = useState(true);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [liveEnabled, setLiveEnabled] = useState(true);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
+  const [enableRamp] = useState(true);
+  const [rampPercent, setRampPercent] = useState<number>(BLAST_CONFIG.DEFAULT_RAMP_PERCENT);
+  const [windowStart, setWindowStart] = useState<string>(BLAST_CONFIG.DEFAULT_SENDING_WINDOW.start);
+  const [windowEnd, setWindowEnd] = useState<string>(BLAST_CONFIG.DEFAULT_SENDING_WINDOW.end);
+  const [editedCaps, setEditedCaps] = useState<Record<string, number>>({});
+
+  // ── Step 4: Schedule State ────────────────────────────────────────────
+  const [scheduleMode, setScheduleMode] = useState<'now' | 'later'>('now');
+  const [scheduledDateTime, setScheduledDateTime] = useState<string>(defaultScheduleInputValue);
+
+  // ── Step 5: Confirm & Active Campaign State ───────────────────────────
   const [startError, setStartError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(false);
   const [consent, setConsent] = useState(false);
@@ -133,24 +199,52 @@ export default function BlastPage() {
     mailboxes: BlastMailbox[];
   } | null>(null);
   const [loadingSaved, setLoadingSaved] = useState(false);
+
+  const loadWorkspace = () => {
+    setWorkspaceLoading(true);
+    setWorkspaceError(null);
+    api<WorkspaceResponse>('/api/workspace')
+      .then((result) => {
+        setDomains(result.domains || []);
+        setMailboxes(result.mailboxes || []);
+        setLiveEnabled(Boolean(result.setup?.liveEnabled));
+        const activeFirst = (result.mailboxes || []).find(
+          (m) => m.status === 'active' && (!m.health || m.health.status === 'healthy'),
+        );
+        if (activeFirst && !senderName) {
+          setSenderName(activeFirst.displayName || activeFirst.email.split('@')[0]);
+        }
+      })
+      .catch((error) => setWorkspaceError(error.message))
+      .finally(() => setWorkspaceLoading(false));
+  };
+
   useEffect(() => {
     const id = new URLSearchParams(window.location.search).get('campaign');
-    if (!id) return;
-    setLoadingSaved(true);
-    api<{ state: EngineState }>(`/api/campaigns/${encodeURIComponent(id)}`).then(({ state }) => setActiveCampaignData({
-      campaign: state.campaign, recipients: state.recipients, mailboxes: state.mailboxes, domains: state.domains,
-      savedCampaignId: id, initialEngineState: state,
-    })).catch((error) => setStartError(error.message)).finally(() => setLoadingSaved(false));
+    if (id) {
+      setLoadingSaved(true);
+      api<{ state: EngineState }>(`/api/campaigns/${encodeURIComponent(id)}`)
+        .then(({ state }) =>
+          setActiveCampaignData({
+            campaign: state.campaign,
+            recipients: state.recipients,
+            mailboxes: state.mailboxes,
+            domains: state.domains,
+            savedCampaignId: id,
+            initialEngineState: state,
+          }),
+        )
+        .catch((error) => setStartError(error.message))
+        .finally(() => setLoadingSaved(false));
+    }
+    loadWorkspace();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  useEffect(() => {
-    if (providerMode !== 'live') return;
-    api<{ domains: BlastDomain[]; mailboxes: BlastMailbox[] }>('/api/workspace').then((result) => { setDomains(result.domains); setMailboxes(result.mailboxes); }).catch((error) => setStartError(error.message));
-  }, [providerMode]);
 
-  // ── Helper: Download Sample CSV ───────────────────────────────────────
+  // ── Step 1 Helpers ────────────────────────────────────────────────────
   const handleDownloadSampleCSV = () => {
     const csvContent =
-      'name,email\nJohn Doe,john.doe@example.com\nSarah Connor,sarah.connor@acme-corp.com\nAlex Rivera,alex.rivera@innovate.org\nElena Rostova,elena@fintech-global.io\n';
+      'name,email\nJohn Doe,john.doe@example.com\nSarah Connor,sarah.connor@example.org\n';
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -162,17 +256,17 @@ export default function BlastPage() {
     URL.revokeObjectURL(url);
   };
 
-  // ── Helper: CSV File Parser ───────────────────────────────────────────
   const processUploadedFile = (file: File) => {
     setFileError(null);
+    setCleanupBanner(null);
 
     if (file.size > BLAST_CONFIG.MAX_FILE_SIZE_BYTES) {
       setFileError('File size exceeds the 5 MB limit. Please upload a smaller file.');
       return;
     }
 
-    const isCSV = file.name.endsWith('.csv');
-    const isTXT = file.name.endsWith('.txt');
+    const isCSV = file.name.toLowerCase().endsWith('.csv');
+    const isTXT = file.name.toLowerCase().endsWith('.txt');
 
     if (!isCSV && !isTXT) {
       setFileError('Unsupported file type. Please upload a .csv or .txt file.');
@@ -190,10 +284,7 @@ export default function BlastPage() {
       }
 
       if (isTXT) {
-        const rawLines = text
-          .split(/[\r\n,;]+/)
-          .map((line) => line.trim())
-          .filter(Boolean);
+        const rawLines = tokenizeRecipientInput(text);
         setFileRawRows(rawLines);
         setCsvHeaders([]);
         setSelectedColumn(null);
@@ -216,13 +307,12 @@ export default function BlastPage() {
           setCsvParsedRows(rows);
           setCsvHeaders(fields);
 
-          // Auto-detect email column
           const detectedByHeader = fields.find((h) =>
-            /^(email|e-mail|mail|email_address|emailaddress|recipient|contact_email)$/i.test(h.trim())
+            /^(email|e-mail|mail|email_address|emailaddress|recipient|contact_email)$/i.test(h.trim()),
           );
 
           const detectedByContent = fields.find((h) =>
-            rows.slice(0, 20).some((r) => r[h] && EMAIL_REGEX.test(r[h].trim()))
+            rows.slice(0, 20).some((r) => r[h] && EMAIL_REGEX.test(r[h].trim())),
           );
 
           const autoDetected = detectedByHeader || detectedByContent || fields[0] || null;
@@ -248,6 +338,7 @@ export default function BlastPage() {
 
   const handleColumnSelect = (col: string) => {
     setSelectedColumn(col);
+    setCleanupBanner(null);
     if (csvParsedRows.length > 0 && col) {
       const extracted = csvParsedRows
         .map((r) => r[col])
@@ -267,302 +358,267 @@ export default function BlastPage() {
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  // ── Drag & Drop Handlers ──────────────────────────────────────────────
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(true);
-  };
-
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) processUploadedFile(file);
-  };
-
-  // ── Recipient Parsing, De-duplication, & Syntax Validation ────────────
-  /**
-   * TODO: Email verification API integration.
-   * Currently performing syntax validation + duplicate removal + suppression checks only.
-   * Real MX/SMTP ping verification will be plugged in via verification API.
-   */
-  const { totalRawRows, validRecipients, duplicateCount, invalidRecipients } = useMemo(() => {
-    const textareaTokens = rawEmailsText
-      .split(/[\r\n,;\s]+/)
-      .map((t) => t.trim())
-      .filter(Boolean);
-
-    const combinedRaw = [...fileRawRows, ...textareaTokens];
-
-    const seen = new Set<string>();
-    const valid: { email: string; name?: string }[] = [];
-    const invalid: string[] = [];
-    let dupes = 0;
-
-    for (const raw of combinedRaw) {
-      const lower = raw.toLowerCase().trim();
-      if (!lower) continue;
-
-      if (!EMAIL_REGEX.test(lower)) {
-        invalid.push(raw);
-        continue;
-      }
-
-      if (seen.has(lower)) {
-        dupes++;
-      } else {
-        seen.add(lower);
-        // Try to find matching name from parsed CSV if available
-        let recipientName = '';
-        if (csvParsedRows.length > 0 && selectedColumn) {
-          const matchRow = csvParsedRows.find(
-            (r) => r[selectedColumn]?.toLowerCase().trim() === lower
-          );
-          if (matchRow) {
-            const nameField = Object.keys(matchRow).find((k) =>
-              /^(name|first_name|firstname|full_name|fullname|contact)$/i.test(k)
-            );
-            if (nameField && matchRow[nameField]) {
-              recipientName = matchRow[nameField].trim();
-            }
-          }
-        }
-
-        valid.push({
-          email: lower,
-          name: recipientName || undefined,
-        });
-      }
-    }
-
-    return {
-      totalRawRows: combinedRaw.length,
-      validRecipients: valid,
-      duplicateCount: dupes,
-      invalidRecipients: invalid,
-    };
-  }, [fileRawRows, rawEmailsText, csvParsedRows, selectedColumn]);
+  const {
+    totalRawRows,
+    validRecipients,
+    duplicateCount,
+    duplicateEmails,
+    invalidEntries,
+    invalidRecipients,
+  } = useMemo(
+    () => analyzeRecipients(fileRawRows, rawEmailsText, csvParsedRows, selectedColumn),
+    [fileRawRows, rawEmailsText, csvParsedRows, selectedColumn],
+  );
 
   const isOverMaxLimit = totalRawRows > BLAST_CONFIG.MAX_RECIPIENTS;
 
-  // ── Mailbox Capacity Management ───────────────────────────────────────
-  const handleDailyCapChange = (mailboxId: string, value: number) => {
-    // HARD MAX 50: constant enforced in code, UI can never exceed it!
-    const clamped = Math.min(
-      BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP,
-      Math.max(1, value)
-    );
-    setMailboxes((prev) =>
-      prev.map((m) => (m.id === mailboxId ? { ...m, dailyCap: clamped } : m))
-    );
+  const handleCleanList = (mode: 'duplicates' | 'invalid' | 'both') => {
+    let totalRemovedDupes = 0;
+    let totalRemovedInvalid = 0;
+
+    const seenForText = new Set<string>();
+    if (fileRawRows.length > 0) {
+      const fileCleaned = cleanRecipientTokens(fileRawRows, mode);
+      totalRemovedDupes += fileCleaned.removedDuplicates;
+      totalRemovedInvalid += fileCleaned.removedInvalid;
+      setFileRawRows(fileCleaned.cleaned);
+      for (const item of fileCleaned.cleaned) {
+        if (item.includes('@')) seenForText.add(item.toLowerCase());
+      }
+    }
+
+    const textTokens = tokenizeRecipientInput(rawEmailsText);
+    if (textTokens.length > 0) {
+      const textCleaned = cleanRecipientTokens(textTokens, mode, seenForText);
+      totalRemovedDupes += textCleaned.removedDuplicates;
+      totalRemovedInvalid += textCleaned.removedInvalid;
+      setRawEmailsText(textCleaned.cleaned.join('\n'));
+    }
+
+    const parts: string[] = [];
+    if (totalRemovedDupes > 0) {
+      parts.push(`${totalRemovedDupes} ${totalRemovedDupes === 1 ? 'duplicate' : 'duplicates'}`);
+    }
+    if (totalRemovedInvalid > 0) {
+      parts.push(`${totalRemovedInvalid} invalid`);
+    }
+
+    if (parts.length > 0) {
+      setCleanupBanner(`Removed ${parts.join(' and ')}`);
+    } else {
+      setCleanupBanner('Nothing to remove — your list is already clean.');
+    }
   };
 
-  const handleToggleMailboxActive = (mailboxId: string) => {
-    setMailboxes((prev) =>
-      prev.map((m) => {
-        if (m.id !== mailboxId) return m;
-        const nextStatus = m.status === 'active' ? 'paused' : 'active';
-        return { ...m, status: nextStatus };
-      })
-    );
+  const handleDownloadCleanedList = () => {
+    if (!validRecipients.length) return;
+    const hasNames = validRecipients.some((r) => Boolean(r.name));
+    const escapeCsv = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const rows = hasNames
+      ? ['name,email', ...validRecipients.map((r) => `${escapeCsv(r.name || '')},${escapeCsv(r.email)}`)]
+      : ['email', ...validRecipients.map((r) => escapeCsv(r.email))];
+    const blob = new Blob([rows.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', 'cleaned_recipients.csv');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
-  const handleAddDomain = () => {
-    if (!newDomainName.trim()) return;
-    const cleanName = newDomainName.trim().toLowerCase();
-    const newDomainId = `dom-${Date.now()}`;
+  // ── Step 2 Helpers: Add Link & Test Send ──────────────────────────────
+  const handleInsertLink = () => {
+    setLinkError(null);
+    const normalized = normalizeUrl(linkUrl);
+    if (!normalized) {
+      setLinkError('Enter a valid website link starting with https://, http://, or www.');
+      return;
+    }
+    const label = (linkText.trim() || linkUrl.trim()).replace(/[<>]/g, '');
+    const anchorHtml = `<a href="${normalized}" target="_blank" rel="noopener noreferrer">${label}</a>`;
 
-    setDomains((prev) => [
-      ...prev,
-      {
-        id: newDomainId,
-        name: cleanName,
-        status: 'active',
-        flaggedMailboxCount: 0,
-      },
-    ]);
+    const textarea = bodyTextareaRef.current;
+    if (textarea && typeof textarea.selectionStart === 'number') {
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd ?? start;
+      const nextBody = body.slice(0, start) + anchorHtml + body.slice(end);
+      setBody(nextBody);
+    } else {
+      setBody((prev) => (prev ? `${prev}\n${anchorHtml}` : anchorHtml));
+    }
 
-    // Automatically add 1 active mailbox for this domain
-    setMailboxes((prev) => [
-      ...prev,
-      {
-        id: `mbx-${Date.now()}`,
-        email: `outreach@${cleanName}`,
-        displayName: `Outreach (${cleanName})`,
-        domainId: newDomainId,
-        dailyCap: BLAST_CONFIG.DEFAULT_MAILBOX_DAILY_CAP,
-        sentToday: 0,
-        status: 'active',
-        totalSent: 0,
-        bouncesCount: 0,
-        bounceRate: 0,
-        recentSeedPlacements: [],
-        assignedRecipientCount: 0,
-      },
-    ]);
-
-    setNewDomainName('');
+    setLinkText('');
+    setLinkUrl('');
+    setShowLinkBuilder(false);
   };
 
-  // ── Recipient Distribution & ETA Calculation ──────────────────────────
-  const activeMailboxes = mailboxes.filter((m) => m.status === 'active');
-  const totalFleetDailyCap = activeMailboxes.reduce((sum, m) => sum + m.dailyCap, 0);
-
-  const { etaDescription, daysNeeded } = blastEngine.computeScheduleETA(
-    validRecipients.length,
-    mailboxes
-  );
-
-  // ── Step 5: Test Send Handler ─────────────────────────────────────────
   const handleTestSend = async () => {
-    if (!testEmail || !testEmail.includes('@')) {
-      setTestResult({ success: false, error: 'Please enter a valid recipient email for the test send.' });
+    setTestError(null);
+    setTestResults(null);
+    const addresses = tokenizeRecipientInput(testEmailsInput);
+    if (!addresses.length) {
+      setTestError('Enter at least 1 email address to send a test.');
+      return;
+    }
+    if (addresses.length > 4) {
+      setTestError('You can send a test to at most 4 email addresses at once.');
       return;
     }
 
     setIsTesting(true);
-    setTestResult(null);
-
     try {
-      const res = await fetch('/api/blast/test-send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          toEmail: testEmail.trim(),
-          fromEmail: activeMailboxes[0]?.email || 'alex@mail.acme-sales.com',
-          fromName: activeMailboxes[0]?.displayName || senderName,
-          subject,
-          content: body,
-          senderName,
-          businessAddress,
-          optOutLine,
-        }),
+      const data = await api<{
+        success: boolean;
+        fromEmail: string;
+        results: { email: string; status: 'sent' | 'failed'; messageId?: string; error?: string }[];
+      }>('/api/blast/test-send', {
+        toEmails: addresses,
+        fromEmail: effectiveMailboxes.find((m) => m.status === 'active')?.email,
+        subject,
+        content: body,
+        senderName,
+        businessAddress,
+        optOutLine,
       });
-
-      const data = await res.json();
-      if (!res.ok) {
-        setTestResult({ success: false, error: data.error || 'Test send failed.' });
-      } else {
-        setTestResult({
-          success: true,
-          messageId: data.messageId,
-          mode: data.mode,
-          notice: data.notice,
-        });
-      }
-    } catch (err: any) {
-      setTestResult({ success: false, error: err.message || 'Network error during test send.' });
+      setTestResults({ fromEmail: data.fromEmail, results: data.results });
+    } catch (err) {
+      setTestError(err instanceof Error ? err.message : 'Test send failed.');
     } finally {
       setIsTesting(false);
     }
   };
 
-  // ── Step 5: Start Campaign Execution ──────────────────────────────────
+  // ── Step 3 Helpers: Effective Mailboxes & Summary ─────────────────────
+  const effectiveMailboxes = useMemo(
+    () =>
+      mailboxes.map((m) => ({
+        ...m,
+        dailyCap: editedCaps[m.id] ?? m.dailyCap,
+      })),
+    [mailboxes, editedCaps],
+  );
+
+  const todayDate = todayDateInTimeZone(BLAST_CONFIG.DEFAULT_SENDING_WINDOW.timeZone);
+  const {
+    readyMailboxes,
+    readyCount,
+    totalDailyCapacity,
+    remainingTodayCapacity,
+    estimatedDays,
+  } = useMemo(
+    () => computeStep3Summary(effectiveMailboxes, validRecipients.length, todayDate),
+    [effectiveMailboxes, validRecipients.length, todayDate],
+  );
+
+  const handleDailyCapChange = async (mailboxId: string, rawValue: number) => {
+    const clamped = Math.min(BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP, Math.max(1, rawValue || 1));
+    setEditedCaps((prev) => ({ ...prev, [mailboxId]: clamped }));
+    try {
+      await api('/api/workspace', { action: 'mailbox-cap', id: mailboxId, dailyCap: clamped });
+    } catch {
+      // Will also be validated & applied when creating the campaign
+    }
+  };
+
+  // ── Step 5: Estimated Finish Date & Start Campaign ────────────────────
+  const startTimestamp = useMemo(() => {
+    if (scheduleMode === 'now') return Date.now();
+    const parsed = Date.parse(scheduledDateTime);
+    return Number.isFinite(parsed) && parsed > Date.now() ? parsed : Date.now();
+  }, [scheduleMode, scheduledDateTime]);
+
+  const estimatedFinishDateLabel = useMemo(() => {
+    if (!estimatedDays || !readyCount) return 'Depends on mailbox capacity';
+    const finishMs = startTimestamp + Math.max(0, estimatedDays - 1) * 86400000;
+    const dateStr = new Date(finishMs).toLocaleDateString([], {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    return `${dateStr} (about ${estimatedDays} ${estimatedDays === 1 ? 'day' : 'days'})`;
+  }, [estimatedDays, readyCount, startTimestamp]);
+
+  const isScheduleValid = useMemo(() => {
+    if (scheduleMode === 'now') return true;
+    const parsed = Date.parse(scheduledDateTime);
+    return Number.isFinite(parsed) && parsed > Date.now();
+  }, [scheduleMode, scheduledDateTime]);
+
   const handleStartCampaign = async () => {
     if (isStarting) return;
     setStartError(null);
 
     if (!consent) {
-      setStartError('Please confirm the compliance consent checkbox to continue.');
+      setStartError('Please tick the permission checkbox before starting.');
       return;
     }
     if (validRecipients.length === 0) {
-      setStartError('No valid recipients found. Please upload or paste contacts.');
+      setStartError('Add at least 1 valid recipient first.');
       return;
     }
-    if (activeMailboxes.length === 0) {
-      setStartError('No active mailboxes configured. At least one active mailbox is required.');
+    if (readyCount === 0) {
+      setStartError('Activate at least one healthy mailbox on the Domains page first.');
       return;
     }
-
-    // Live mode safety constraints
-    if (providerMode === 'live') {
-      if (!senderName.trim() || !businessAddress.trim() || !optOutLine.trim()) {
-        setStartError(
-          'CAN-SPAM Compliance Error: Sender Name, Physical Business Address, and Opt-Out Line are mandatory for Live campaigns.'
-        );
-        return;
-      }
-
-      // Check server-side credentials
-      try {
-        const statusData = await api<{ canRunLive: boolean; providerMode: string; seedEmails: string[] }>('/api/blast/worker', { action: 'status' });
-        if (!statusData.canRunLive) {
-          setStartError(
-            'Configure Google OAuth on the server, then connect your sending accounts on the Domains page.'
-          );
-          return;
-        }
-        if (statusData.providerMode !== 'live' || !statusData.seedEmails?.length) {
-          setStartError('Enable live mode on the server and connect an owned seed inbox on the Domains page.');
-          return;
-        }
-      } catch {
-        // Fallback safety refusal if server cannot confirm credentials
-        setStartError('Could not verify live setup. Open the Domains page and check your connections.');
-        return;
-      }
+    if (!senderName.trim() || !businessAddress.trim() || !optOutLine.trim()) {
+      setStartError('Fill in Sender Name, Physical Address, and Unsubscribe Line on Step 2.');
+      return;
     }
-
-    // Build recipient records
-    const recipientRecords: Recipient[] = validRecipients.map((v, i) => ({
-      id: `rec-${i + 1}`,
-      email: v.email,
-      name: v.name,
-      status: 'pending',
-    }));
-
-    // Distribute recipients equally across active mailboxes
-    const { updatedRecipients, updatedMailboxes } = blastEngine.distributeRecipients(
-      recipientRecords,
-      mailboxes
-    );
-
-    const fullCampaign: Campaign = {
-      id: `camp-${Date.now()}`,
-      name: campaignName.trim() || 'Email Blast Campaign',
-      subject: subject.trim(),
-      body: body.trim(),
-      senderName: senderName.trim(),
-      businessAddress: businessAddress.trim(),
-      optOutText: optOutLine.trim(),
-      sendingWindow: {
-        start: windowStart,
-        end: windowEnd,
-        timeZone: 'Asia/Kolkata',
-      },
-      enableRamp,
-      rampPercent,
-      status: 'running',
-      totalRecipients: updatedRecipients.length,
-      sentCount: 0,
-      bouncedCount: 0,
-      pendingCount: updatedRecipients.length,
-      skippedCount: 0,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      providerMode,
-    };
+    if (!isScheduleValid) {
+      setStartError('Choose a future date and time in Step 4, or switch to "Start now".');
+      return;
+    }
+    if (!liveEnabled) {
+      setStartError('Live sending is not enabled on the server yet (set BLAST_PROVIDER_MODE=live).');
+      return;
+    }
 
     setIsStarting(true);
     try {
-      const { id } = await api<{ id: string }>('/api/campaigns', { ...fullCampaign,
-        recipients: validRecipients, mailboxIds: mailboxes.filter((m) => m.status === 'active').map((m) => m.id) });
+      const payload = {
+        name: campaignName.trim() || 'Email Campaign',
+        subject: subject.trim(),
+        body: body.trim(),
+        senderName: senderName.trim(),
+        businessAddress: businessAddress.trim(),
+        optOutText: optOutLine.trim(),
+        sendingWindow: {
+          start: windowStart,
+          end: windowEnd,
+          timeZone: 'Asia/Kolkata',
+        },
+        enableRamp,
+        rampPercent,
+        providerMode: 'live' as const,
+        recipients: validRecipients,
+        mailboxIds: readyMailboxes.map((m) => m.id),
+        mailboxCaps: editedCaps,
+        ...(scheduleMode === 'later' ? { scheduledAt: Date.parse(scheduledDateTime) } : {}),
+      };
+
+      const { id } = await api<{ id: string }>('/api/campaigns', payload);
       const { state } = await api<{ state: EngineState }>(`/api/campaigns/${id}`);
       window.history.replaceState(null, '', `/app/blast?campaign=${encodeURIComponent(id)}`);
-      setActiveCampaignData({ campaign: state.campaign, recipients: state.recipients, domains: state.domains,
-        mailboxes: state.mailboxes, savedCampaignId: id, initialEngineState: state });
-    } catch (error) { setStartError((error as Error).message); }
-    finally { setIsStarting(false); }
+      setActiveCampaignData({
+        campaign: state.campaign,
+        recipients: state.recipients,
+        domains: state.domains,
+        mailboxes: state.mailboxes,
+        savedCampaignId: id,
+        initialEngineState: state,
+      });
+    } catch (error) {
+      setStartError((error as Error).message);
+    } finally {
+      setIsStarting(false);
+    }
   };
 
-  // ── If Live Campaign is running, show LiveCampaignView ────────────────
-  if (loadingSaved) return <p className="p-8">Loading your saved campaign…</p>;
+  if (loadingSaved) return <p className="p-8 text-sm text-gray-500">Loading your campaign...</p>;
+
   if (activeCampaignData) {
     return (
       <LiveCampaignView
@@ -579,15 +635,16 @@ export default function BlastPage() {
           setConsent(false);
           setRawEmailsText('');
           handleRemoveFile();
+          loadWorkspace();
         }}
       />
     );
   }
 
-  // ── Live Message Preview with Personalization & Footer ────────────────
-  const previewName = 'Sarah Connor';
-  const previewBody = body.replace(/\{\{name\}\}/gi, previewName);
-  const previewSubject = subject.replace(/\{\{name\}\}/gi, previewName);
+  // ── Live Preview Data ─────────────────────────────────────────────────
+  const previewName = 'Sarah';
+  const previewSubject = personalizeText(subject, previewName);
+  const previewSegments = tokenizeEmailBody(personalizeText(body, previewName));
 
   return (
     <div className="max-w-4xl mx-auto space-y-8 pb-12">
@@ -596,7 +653,7 @@ export default function BlastPage() {
           Email Blast
         </h1>
         <p className="text-gray-500 dark:text-gray-400 font-light">
-          Slow, distributed sending across warm mailboxes with real-time seed checks, automated bounce failover, and reputation protection.
+          Send emails from your connected Google mailboxes in safe daily batches.
         </p>
       </div>
 
@@ -608,10 +665,10 @@ export default function BlastPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <ListFilter className="w-5 h-5 text-gray-400" />
-              Step 1: Recipients
+              Step 1: Who are you emailing?
             </CardTitle>
             <CardDescription>
-              Upload a CSV or paste email addresses. Max 5 MB &bull; Up to 10,000 contacts.
+              Upload a CSV/TXT file or paste email addresses below (up to 10,000 contacts).
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
@@ -620,10 +677,10 @@ export default function BlastPage() {
                 <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
                 <div>
                   <p className="font-semibold text-sm text-red-900 dark:text-red-200">
-                    Recipient Limit Exceeded
+                    Too many contacts
                   </p>
                   <p className="text-xs text-red-700 dark:text-red-300 mt-0.5">
-                    Your input contains {totalRawRows.toLocaleString()} rows. Maximum allowed per blast is 10,000 emails.
+                    Your list has {totalRawRows.toLocaleString()} rows. Please keep it under 10,000 per campaign.
                   </p>
                 </div>
               </div>
@@ -640,21 +697,32 @@ export default function BlastPage() {
               {/* CSV Upload */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <Label>Upload Contact File (.csv, .txt)</Label>
+                  <Label>Upload Contact File (.csv or .txt)</Label>
                   <button
                     type="button"
                     onClick={handleDownloadSampleCSV}
                     className="text-xs text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 font-medium"
                   >
-                    <Download className="w-3 h-3" /> Download sample CSV
+                    <Download className="w-3 h-3" /> Sample CSV
                   </button>
                 </div>
 
                 {!uploadedFile ? (
                   <div
-                    onDragOver={handleDragOver}
-                    onDragLeave={handleDragLeave}
-                    onDrop={handleDrop}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragging(true);
+                    }}
+                    onDragLeave={(e) => {
+                      e.preventDefault();
+                      setIsDragging(false);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDragging(false);
+                      const f = e.dataTransfer.files?.[0];
+                      if (f) processUploadedFile(f);
+                    }}
                     onClick={() => fileInputRef.current?.click()}
                     className={`border-2 border-dashed rounded-3xl p-8 flex flex-col items-center justify-center text-center cursor-pointer transition-all min-h-[220px] ${
                       isDragging
@@ -674,11 +742,9 @@ export default function BlastPage() {
                     />
                     <Upload className="w-8 h-8 text-gray-400 mb-2" />
                     <p className="text-sm font-medium text-gray-800 dark:text-gray-200">
-                      Drag &amp; drop your CSV or TXT here
+                      Drag &amp; drop your CSV or TXT file here
                     </p>
-                    <p className="text-xs text-gray-500 mt-1 mb-4">
-                      Max 5 MB &bull; Up to 10,000 contacts
-                    </p>
+                    <p className="text-xs text-gray-500 mt-1 mb-4">Max 5 MB</p>
                     <Button type="button" variant="outline" size="sm" className="rounded-xl pointer-events-none">
                       Choose file
                     </Button>
@@ -695,7 +761,7 @@ export default function BlastPage() {
                             {uploadedFile.name}
                           </p>
                           <p className="text-xs text-gray-500">
-                            {(uploadedFile.size / 1024).toFixed(1)} KB &bull; {fileRawRows.length} rows loaded
+                            {(uploadedFile.size / 1024).toFixed(1)} KB &bull; {fileRawRows.length} rows
                           </p>
                         </div>
                       </div>
@@ -713,7 +779,7 @@ export default function BlastPage() {
                     {csvHeaders.length > 0 && (
                       <div className="space-y-1.5 pt-2 border-t border-gray-200 dark:border-gray-700">
                         <Label htmlFor="columnSelect" className="text-xs text-gray-600 dark:text-gray-400">
-                          Auto-Detected Email Column:
+                          Email column:
                         </Label>
                         <select
                           id="columnSelect"
@@ -723,7 +789,7 @@ export default function BlastPage() {
                         >
                           {csvHeaders.map((h) => (
                             <option key={h} value={h}>
-                              Column: {h}
+                              {h}
                             </option>
                           ))}
                         </select>
@@ -742,15 +808,18 @@ export default function BlastPage() {
                 <Textarea
                   id="recipientsText"
                   rows={8}
-                  placeholder="john@example.com&#10;sarah@company.org&#10;alex@domain.io"
+                  placeholder={'john@example.com\nsarah@company.org\nalex@domain.io'}
                   value={rawEmailsText}
-                  onChange={(e) => setRawEmailsText(e.target.value)}
+                  onChange={(e) => {
+                    setRawEmailsText(e.target.value);
+                    setCleanupBanner(null);
+                  }}
                   className="font-sans min-h-[220px]"
                 />
               </div>
             </div>
 
-            {/* Metrics Breakdown */}
+            {/* Existing 4 Counts */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
               <div className="p-4 rounded-2xl bg-gray-50 dark:bg-gray-800/60 border border-gray-100 dark:border-gray-800 text-center">
                 <p className="text-xs text-gray-400 uppercase tracking-wider font-semibold">Total Rows</p>
@@ -781,20 +850,100 @@ export default function BlastPage() {
               </div>
             </div>
 
-            {invalidRecipients.length > 0 && (
+            {/* Clean List Buttons & Download Cleaned List */}
+            <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-gray-50 dark:bg-gray-800/40 border border-gray-200 dark:border-gray-800">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handleCleanList('duplicates')}
+                  disabled={duplicateCount === 0}
+                  className="rounded-xl text-xs"
+                >
+                  <Trash2 className="w-3.5 h-3.5 mr-1.5" /> Remove duplicates
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handleCleanList('invalid')}
+                  disabled={invalidRecipients.length === 0}
+                  className="rounded-xl text-xs"
+                >
+                  <Trash2 className="w-3.5 h-3.5 mr-1.5" /> Remove invalid emails
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => handleCleanList('both')}
+                  disabled={duplicateCount === 0 && invalidRecipients.length === 0}
+                  className="rounded-xl text-xs font-medium"
+                >
+                  Remove both
+                </Button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleDownloadCleanedList}
+                disabled={validRecipients.length === 0}
+                className="text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-40 disabled:no-underline flex items-center gap-1 font-medium"
+              >
+                <Download className="w-3.5 h-3.5" /> Download cleaned list
+              </button>
+            </div>
+
+            {cleanupBanner && (
+              <div
+                role="status"
+                className="p-3.5 rounded-2xl bg-green-50 dark:bg-green-950/30 border border-green-200 dark:border-green-900/50 text-xs sm:text-sm text-green-800 dark:text-green-300 flex items-center gap-2 font-medium"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-green-600 dark:text-green-400" />
+                <span>{cleanupBanner}</span>
+              </div>
+            )}
+
+            {/* Visible Duplicate Entries */}
+            {duplicateCount > 0 && (
+              <div className="border border-amber-200 dark:border-amber-900/40 rounded-2xl overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowDuplicateList(!showDuplicateList)}
+                  className="w-full px-4 py-2.5 bg-amber-50/70 dark:bg-amber-950/30 text-left text-xs font-semibold text-amber-800 dark:text-amber-300 flex items-center justify-between"
+                >
+                  <span>{duplicateCount} duplicate {duplicateCount === 1 ? 'email' : 'emails'} found (click to inspect)</span>
+                  {showDuplicateList ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </button>
+                {showDuplicateList && (
+                  <div className="p-3 bg-amber-50/20 dark:bg-amber-950/10 max-h-36 overflow-y-auto font-mono text-xs text-amber-700 dark:text-amber-300 space-y-1">
+                    {duplicateEmails.slice(0, 50).map((dup, idx) => (
+                      <div key={idx} className="truncate">&bull; {dup}</div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Visible Invalid Entries */}
+            {invalidEntries.length > 0 && (
               <div className="border border-red-200 dark:border-red-900/40 rounded-2xl overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setShowInvalidList(!showInvalidList)}
                   className="w-full px-4 py-2.5 bg-red-50/60 dark:bg-red-950/30 text-left text-xs font-semibold text-red-700 dark:text-red-300 flex items-center justify-between"
                 >
-                  <span>⚠️ {invalidRecipients.length} invalid email format(s) excluded</span>
+                  <span>{invalidEntries.length} invalid {invalidEntries.length === 1 ? 'entry' : 'entries'} found (click to inspect)</span>
                   {showInvalidList ? <ChevronUp className="w-4 h-4 text-red-500" /> : <ChevronDown className="w-4 h-4 text-red-500" />}
                 </button>
                 {showInvalidList && (
-                  <div className="p-3 bg-red-50/20 dark:bg-red-950/10 max-h-36 overflow-y-auto font-mono text-xs text-red-600 dark:text-red-400 space-y-1">
-                    {invalidRecipients.slice(0, 50).map((inv, idx) => (
-                      <div key={idx} className="truncate">&bull; {inv}</div>
+                  <div className="p-3 bg-red-50/20 dark:bg-red-950/10 max-h-40 overflow-y-auto text-xs text-red-700 dark:text-red-300 space-y-1">
+                    {invalidEntries.slice(0, 50).map((inv, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-3">
+                        <span className="font-mono truncate">&bull; {inv.raw}</span>
+                        <span className="text-[11px] text-red-500 shrink-0">{inv.reason}</span>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -814,29 +963,27 @@ export default function BlastPage() {
         </Card>
       )}
 
-      {/* ── STEP 2: MESSAGE (ONE subject + ONE plain text body + live preview) ── */}
+      {/* ── STEP 2: MESSAGE ───────────────────────────────────────────── */}
       {step === 1 && (
         <Card className="rounded-3xl">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <FileText className="w-5 h-5 text-gray-400" />
-              Step 2: Message &amp; Compliance Footer
+              Step 2: Write your email
             </CardTitle>
             <CardDescription>
-              Write your subject and plain-text body with <code>{"{{name}}"}</code> personalization. Physical address and opt-out lines are automatically appended for CAN-SPAM compliance.
+              Paste any website link (like https://... or www....) and it will automatically become clickable. You can also preview and test your email right here.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
-            {/* Note on Postponed AI Template Writer Feature */}
-            {/* TODO: Postponed AI Template Writer feature. Feature deferred as requested. */}
             <div className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="campaignName">Campaign Name (Internal)</Label>
+                <Label htmlFor="campaignName">Campaign Name (just for your records)</Label>
                 <Input
                   id="campaignName"
                   value={campaignName}
                   onChange={(e) => setCampaignName(e.target.value)}
-                  placeholder="e.g. Q4 Sales Outreach"
+                  placeholder="e.g. October Newsletter"
                 />
               </div>
 
@@ -846,51 +993,114 @@ export default function BlastPage() {
                   id="subject"
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
-                  placeholder="e.g. Quick question for {{name}}"
+                  placeholder="e.g. Quick note for {{name}}"
                 />
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="body">Email Body (Plain Text)</Label>
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="body">Email Message</Label>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setShowLinkBuilder(!showLinkBuilder);
+                      setLinkError(null);
+                    }}
+                    className="h-8 text-xs rounded-xl gap-1.5"
+                  >
+                    <Link2 className="w-3.5 h-3.5" /> Add link
+                  </Button>
+                </div>
+
+                {showLinkBuilder && (
+                  <div className="p-4 rounded-2xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-900/50 space-y-3">
+                    <p className="text-xs font-semibold text-gray-800 dark:text-gray-200">
+                      Insert a clickable link
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <Label htmlFor="linkTextInput" className="text-xs">Link text</Label>
+                        <Input
+                          id="linkTextInput"
+                          placeholder="e.g. Visit our website"
+                          value={linkText}
+                          onChange={(e) => setLinkText(e.target.value)}
+                          className="h-9 text-xs bg-white dark:bg-gray-900"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="linkUrlInput" className="text-xs">Website URL</Label>
+                        <Input
+                          id="linkUrlInput"
+                          placeholder="e.g. https://example.com"
+                          value={linkUrl}
+                          onChange={(e) => setLinkUrl(e.target.value)}
+                          className="h-9 text-xs bg-white dark:bg-gray-900"
+                        />
+                      </div>
+                    </div>
+                    {linkError && <p className="text-xs text-red-600">{linkError}</p>}
+                    <div className="flex items-center gap-2">
+                      <Button type="button" size="sm" onClick={handleInsertLink} className="h-8 text-xs rounded-xl">
+                        Insert link
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setShowLinkBuilder(false)}
+                        className="h-8 text-xs rounded-xl"
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
                 <Textarea
+                  ref={bodyTextareaRef}
                   id="body"
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
                   rows={8}
                   className="font-sans"
                 />
-                <p className="text-xs text-gray-400">
-                  Use <code>{"{{name}}"}</code> to insert the recipient&apos;s name dynamically.
+                <p className="text-xs text-gray-500">
+                  Tip: Use <code>{'{{name}}'}</code> to insert the person&apos;s name (or &ldquo;there&rdquo; if no name is listed). Any link you paste (<code>https://</code>, <code>http://</code>, or <code>www.</code>) becomes clickable automatically.
                 </p>
               </div>
 
-              {/* Compliance Footer Fields */}
+              {/* Required Sender Footer */}
               <div className="p-4 rounded-2xl bg-gray-50 dark:bg-gray-800/60 border border-gray-100 dark:border-gray-800 space-y-4">
                 <p className="text-xs font-semibold uppercase tracking-wider text-gray-500">
-                  Mandatory Compliance Footer (Editable)
+                  Email Footer (required by anti-spam rules)
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <Label htmlFor="senderName" className="text-xs">Sender Name</Label>
+                    <Label htmlFor="senderName" className="text-xs">Your Name or Company</Label>
                     <Input
                       id="senderName"
                       value={senderName}
                       onChange={(e) => setSenderName(e.target.value)}
+                      placeholder="e.g. SkillFlow Learning"
                       className="text-xs h-9"
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="businessAddress" className="text-xs">Physical Postal Address</Label>
+                    <Label htmlFor="businessAddress" className="text-xs">Business Postal Address</Label>
                     <Input
                       id="businessAddress"
                       value={businessAddress}
                       onChange={(e) => setBusinessAddress(e.target.value)}
+                      placeholder="e.g. 12 MG Road, Bengaluru 560001"
                       className="text-xs h-9"
                     />
                   </div>
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="optOutLine" className="text-xs">Opt-Out / Unsubscribe Line</Label>
+                  <Label htmlFor="optOutLine" className="text-xs">Unsubscribe Line</Label>
                   <Input
                     id="optOutLine"
                     value={optOutLine}
@@ -900,28 +1110,128 @@ export default function BlastPage() {
                 </div>
               </div>
 
-              {/* Live Preview Box */}
+              {/* Simple Live Preview */}
               <div className="p-5 rounded-2xl border-2 border-dashed border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/60 space-y-3">
                 <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-2">
                   <span className="text-xs font-semibold uppercase text-gray-400">
-                    Live Email Preview (Sample Recipient: {previewName})
+                    Live Preview (sample person: {previewName})
                   </span>
-                  <Badge variant="outline" className="text-[10px]">Plain Text</Badge>
+                  <Badge variant="outline" className="text-[10px]">Clickable HTML + Plain Text</Badge>
                 </div>
 
-                <div className="space-y-1 text-sm">
+                <div className="space-y-2 text-sm">
                   <p className="font-semibold text-gray-900 dark:text-white">
                     Subject: {previewSubject}
                   </p>
-                  <div className="text-gray-700 dark:text-gray-300 whitespace-pre-line pt-2 text-xs sm:text-sm">
-                    {previewBody}
+                  <div className="text-gray-700 dark:text-gray-300 pt-2 text-xs sm:text-sm leading-relaxed break-words">
+                    {previewSegments.map((seg, idx) => {
+                      if (seg.type === 'newline') return <br key={idx} />;
+                      if (seg.type === 'text') return <span key={idx}>{seg.text}</span>;
+                      return (
+                        <a
+                          key={idx}
+                          href={seg.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-blue-600 dark:text-blue-400 underline hover:opacity-80"
+                        >
+                          {seg.label}
+                        </a>
+                      );
+                    })}
                   </div>
-                  <div className="pt-4 border-t border-gray-100 dark:border-gray-800 text-xs text-gray-400 italic">
-                    <p>{senderName}</p>
-                    <p>{businessAddress}</p>
-                    <p className="underline pt-1">{optOutLine}</p>
+                  <div className="pt-4 border-t border-gray-100 dark:border-gray-800 text-xs text-gray-500 space-y-0.5">
+                    <p>{senderName || 'Your Name'}</p>
+                    <p>{businessAddress || 'Your Business Address'}</p>
+                    <p className="pt-1">
+                      {optOutLine.replace(/\[Unsubscribe(?: Link)?\]/gi, '')}{' '}
+                      <span className="underline text-gray-600 dark:text-gray-400">Unsubscribe</span>
+                    </p>
                   </div>
                 </div>
+              </div>
+
+              {/* Send a test to my own emails */}
+              <div className="p-5 rounded-2xl bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 space-y-3">
+                <div>
+                  <p className="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+                    <Mail className="w-4 h-4 text-gray-500" />
+                    Send a test to my own emails
+                  </p>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Enter up to 4 of your own email addresses to see how this email looks in your inbox. Test emails say <strong>[TEST]</strong> in the subject and don&apos;t count toward your campaign.
+                  </p>
+                </div>
+
+                {readyCount === 0 ? (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+                    <span>Connect and activate at least one mailbox on the Domains page first to send a test.</span>
+                    <Button asChild size="sm" variant="outline" className="h-7 text-xs rounded-lg">
+                      <Link href="/domains">Go to Domains</Link>
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="text-xs text-gray-500">
+                    Sending test from: <strong className="text-gray-800 dark:text-gray-200">{readyMailboxes[0].email}</strong>
+                  </p>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-start">
+                  <Textarea
+                    rows={2}
+                    placeholder="you@gmail.com, colleague@company.com (up to 4 addresses)"
+                    value={testEmailsInput}
+                    onChange={(e) => setTestEmailsInput(e.target.value)}
+                    className="text-xs bg-white dark:bg-gray-900 min-h-[60px]"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleTestSend}
+                    disabled={isTesting || !testEmailsInput.trim() || readyCount === 0}
+                    className="shrink-0 h-10 text-xs rounded-xl"
+                  >
+                    <Mail className="w-3.5 h-3.5 mr-1.5" />
+                    {isTesting ? 'Sending test...' : 'Send test'}
+                  </Button>
+                </div>
+
+                {testError && (
+                  <div role="alert" className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{testError}</span>
+                  </div>
+                )}
+
+                {testResults && (
+                  <div className="space-y-2 pt-1">
+                    <p className="text-xs text-gray-500">
+                      Test sent from <span className="font-medium">{testResults.fromEmail}</span>:
+                    </p>
+                    {testResults.results.map((item) => (
+                      <div
+                        key={item.email}
+                        className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                          item.status === 'sent'
+                            ? 'bg-green-50/80 dark:bg-green-950/30 border-green-200 dark:border-green-900 text-green-800 dark:text-green-300'
+                            : 'bg-red-50/80 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-800 dark:text-red-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {item.status === 'sent' ? (
+                            <CheckCircle2 className="w-4 h-4 shrink-0 text-green-600" />
+                          ) : (
+                            <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
+                          )}
+                          <span className="font-medium truncate">{item.email}</span>
+                        </div>
+                        <span className="shrink-0 font-semibold capitalize">
+                          {item.status === 'sent' ? 'Sent' : `Failed${item.error ? `: ${item.error}` : ''}`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -940,177 +1250,210 @@ export default function BlastPage() {
         </Card>
       )}
 
-      {/* ── STEP 3: MAILBOXES & DOMAINS FLEET ─────────────────────────── */}
+      {/* ── STEP 3: MAILBOXES ─────────────────────────────────────────── */}
       {step === 2 && (
         <Card className="rounded-3xl">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Globe className="w-5 h-5 text-gray-400" />
-              Step 3: Mailboxes &amp; Domains Fleet
-            </CardTitle>
-            <CardDescription>
-              Sending is partitioned across healthy mailboxes. Default demo fleet: 3 domains &times; 3 mailboxes + 1 spare mailbox.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-6">
-            {/* Sending Window & Ramp Configuration */}
-            <div className="p-4 sm:p-5 rounded-2xl bg-gray-50 dark:bg-gray-800/60 border border-gray-100 dark:border-gray-800 space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-gray-500">
-                  Sending Window &amp; Warmup Ramp
-                </span>
-                <Badge variant="outline" className="text-xs">
-                  Hard Max 50/day per mailbox
-                </Badge>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <Mail className="w-5 h-5 text-gray-400" />
+                  Step 3: Your Mailboxes
+                </CardTitle>
+                <CardDescription>
+                  These are your real connected mailboxes. Sending is spread evenly across active mailboxes to stay safe.
+                </CardDescription>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1">
-                  <Label className="text-xs">Window Start</Label>
-                  <Input
-                    type="time"
-                    value={windowStart}
-                    onChange={(e) => setWindowStart(e.target.value)}
-                    className="h-8 text-xs"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-xs">Window End</Label>
-                  <Input
-                    type="time"
-                    value={windowEnd}
-                    onChange={(e) => setWindowEnd(e.target.value)}
-                    className="h-8 text-xs"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-xs">Daily Ramp (+% / healthy day)</Label>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      type="number"
-                      min={BLAST_CONFIG.MIN_RAMP_PERCENT}
-                      max={BLAST_CONFIG.MAX_RAMP_PERCENT}
-                      value={rampPercent}
-                      onChange={(e) =>
-                        setRampPercent(
-                          Math.min(BLAST_CONFIG.MAX_RAMP_PERCENT, Math.max(BLAST_CONFIG.MIN_RAMP_PERCENT, parseInt(e.target.value) || BLAST_CONFIG.DEFAULT_RAMP_PERCENT))
-                        )
-                      }
-                      className="h-8 text-xs w-20"
-                    />
-                    <span className="text-xs text-gray-400">+{BLAST_CONFIG.MIN_RAMP_PERCENT}-{BLAST_CONFIG.MAX_RAMP_PERCENT}% ramp</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Add Custom Domain */}
-            <div className="flex gap-2">
-              <Input
-                placeholder="Add sending domain (e.g. mail.acme-sales.com)"
-                value={newDomainName}
-                onChange={(e) => setNewDomainName(e.target.value)}
-                className="h-9 text-xs sm:text-sm"
-              />
               <Button
-                variant="outline"
-                onClick={handleAddDomain}
-                disabled={!newDomainName.trim()}
-                className="h-9 text-xs shrink-0"
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={loadWorkspace}
+                disabled={workspaceLoading}
+                className="text-xs rounded-xl"
               >
-                <Plus className="w-3.5 h-3.5 mr-1" /> Add Domain
+                <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${workspaceLoading ? 'animate-spin' : ''}`} />
+                Refresh
               </Button>
             </div>
+          </CardHeader>
+          <CardContent className="space-y-6">
+            {workspaceError && (
+              <div role="alert" className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 text-xs sm:text-sm text-red-700">
+                {workspaceError}
+              </div>
+            )}
 
-            {/* Mailboxes Grouped by Domain */}
-            <div className="space-y-4">
-              {domains.map((dom) => {
-                const domMailboxes = mailboxes.filter((m) => m.domainId === dom.id);
-                return (
-                  <div
-                    key={dom.id}
-                    className="p-4 rounded-2xl border border-gray-200 dark:border-gray-800 space-y-3 bg-white dark:bg-gray-800/40"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Globe className="w-4 h-4 text-gray-400" />
-                        <span className="font-semibold text-sm text-gray-900 dark:text-white">
-                          {dom.name}
-                        </span>
-                        <Badge variant="outline" className="text-[10px]">
-                          {domMailboxes.length} mailboxes
-                        </Badge>
-                      </div>
-                      <Badge variant="success" className="text-[10px]">Active</Badge>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      {domMailboxes.map((mbx) => (
-                        <div
-                          key={mbx.id}
-                          className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800 border border-gray-100 dark:border-gray-700/60 space-y-2"
-                        >
-                          <div className="flex items-start justify-between gap-1">
-                            <div className="min-w-0">
-                              <p className="text-xs font-medium text-gray-900 dark:text-white truncate">
-                                {mbx.displayName}
-                              </p>
-                              <p className="text-[10px] text-gray-400 truncate">{mbx.email}</p>
-                            </div>
-                            <Badge
-                              variant={
-                                mbx.status === 'active'
-                                  ? 'success'
-                                  : mbx.status === 'spare'
-                                  ? 'secondary'
-                                  : 'destructive'
-                              }
-                              className="text-[9px] px-1.5 py-0"
-                            >
-                              {mbx.status}
-                            </Badge>
-                          </div>
-
-                          <div className="flex items-center justify-between text-xs pt-1 border-t border-gray-200 dark:border-gray-700">
-                            <span className="text-[11px] text-gray-500">Daily Cap:</span>
-                            <div className="flex items-center gap-1">
-                              <Input
-                                type="number"
-                                min={1}
-                                max={50}
-                                value={mbx.dailyCap}
-                                onChange={(e) =>
-                                  handleDailyCapChange(mbx.id, parseInt(e.target.value) || 30)
-                                }
-                                className="w-14 h-6 text-xs text-center p-0"
-                              />
-                              <span className="text-[10px] text-gray-400">/ 50 max</span>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
+            {/* Summary Box */}
+            <div className="p-5 rounded-2xl bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200/70 dark:border-blue-900/40 space-y-2 text-sm text-blue-950 dark:text-blue-100">
+              <p className="font-semibold">
+                Mailboxes ready to send: {readyCount}
+              </p>
+              <p>
+                You can send about <strong>{totalDailyCapacity}</strong> emails per day today
+                {readyCount > 0 && remainingTodayCapacity < totalDailyCapacity
+                  ? ` (${remainingTodayCapacity} remaining for today)`
+                  : ''}
+              </p>
+              <p>
+                Your list has <strong>{validRecipients.length}</strong> {validRecipients.length === 1 ? 'person' : 'people'}, so this will take about{' '}
+                <strong>{estimatedDays}</strong> {estimatedDays === 1 ? 'day' : 'days'}
+              </p>
+              <p className="text-xs text-blue-800 dark:text-blue-300 pt-1">
+                Your daily limit increases automatically while your mailboxes stay healthy.
+              </p>
             </div>
 
-            {/* Split Distribution Preview */}
-            <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-900/20 text-xs sm:text-sm text-blue-900 dark:text-blue-300 space-y-1.5">
-              <div className="flex justify-between font-medium">
-                <span>Active Mailbox Fleet:</span>
-                <span>{activeMailboxes.length} active mailboxes</span>
+            {/* No Active Mailbox Blocker */}
+            {!workspaceLoading && readyCount === 0 && (
+              <div className="p-5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <p className="font-semibold text-sm text-amber-900 dark:text-amber-200">
+                    No active mailbox is ready to send yet
+                  </p>
+                  <p className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
+                    {mailboxes.length === 0
+                      ? 'Connect your Google mailboxes on the Domains page, run a quick inbox health check, and activate at least one mailbox before continuing.'
+                      : 'At least one mailbox must pass its inbox health check and be set to Active on the Domains page before you can send.'}
+                  </p>
+                </div>
+                <Button asChild className="shrink-0 rounded-xl">
+                  <Link href="/domains">Go to Domains page</Link>
+                </Button>
               </div>
-              <div className="flex justify-between font-medium">
-                <span>Total Fleet Daily Capacity:</span>
-                <span>{totalFleetDailyCap} emails/day</span>
+            )}
+
+            {/* Simple List of Connected Mailboxes */}
+            {workspaceLoading ? (
+              <p className="text-sm text-gray-500 py-4">Loading your connected mailboxes...</p>
+            ) : (
+              <div className="space-y-2.5">
+                {effectiveMailboxes.map((mbx) => {
+                  const statusInfo = getMailboxDisplayStatus(mbx, domains);
+                  const usedToday = mailboxSentTodayCount(mbx, todayDate);
+                  const cap = Math.min(BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP, mbx.dailyCap);
+
+                  return (
+                    <div
+                      key={mbx.id}
+                      className="p-4 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-800/40 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          <span className="font-medium text-sm text-gray-900 dark:text-white">
+                            {mbx.email}
+                          </span>
+                          <Badge variant={statusInfo.variant} className="text-xs">
+                            {statusInfo.label}
+                          </Badge>
+                        </div>
+                        {statusInfo.reason && (
+                          <p className="text-xs text-gray-500 dark:text-gray-400">{statusInfo.reason}</p>
+                        )}
+                      </div>
+
+                      <div className="text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 shrink-0">
+                        {usedToday} of {cap} sent today
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-              <div className="flex justify-between text-xs text-blue-700 dark:text-blue-400 pt-1 border-t border-blue-200/50 dark:border-blue-800/50">
-                <span>Allocation per active mailbox:</span>
+            )}
+
+            {/* Simple Sending Window Display */}
+            <div className="p-4 rounded-2xl bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800 flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
+                <Clock className="w-4 h-4 text-gray-400" />
                 <span>
-                  &asymp; {Math.ceil(validRecipients.length / (activeMailboxes.length || 1))} emails assigned
+                  Send between <strong>{windowStart}</strong> and <strong>{windowEnd}</strong> IST
                 </span>
               </div>
+              <span className="text-xs text-gray-500">Emails pause automatically outside these hours</span>
+            </div>
+
+            {/* Closed-by-default Advanced Toggle */}
+            <div className="border border-gray-200 dark:border-gray-800 rounded-2xl overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowAdvanced(!showAdvanced)}
+                className="w-full px-4 py-3 bg-gray-50/70 dark:bg-gray-800/40 text-left text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center justify-between"
+              >
+                <span>Advanced settings (daily limits, warm-up speed, sending hours)</span>
+                {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+
+              {showAdvanced && (
+                <div className="p-4 space-y-5 border-t border-gray-200 dark:border-gray-800">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="windowStartInput" className="text-xs">Start time (IST)</Label>
+                      <Input
+                        id="windowStartInput"
+                        type="time"
+                        value={windowStart}
+                        onChange={(e) => setWindowStart(e.target.value)}
+                        className="h-9 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="windowEndInput" className="text-xs">End time (IST)</Label>
+                      <Input
+                        id="windowEndInput"
+                        type="time"
+                        value={windowEnd}
+                        onChange={(e) => setWindowEnd(e.target.value)}
+                        className="h-9 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="rampPercentInput" className="text-xs">Daily automatic increase (%)</Label>
+                      <Input
+                        id="rampPercentInput"
+                        type="number"
+                        min={BLAST_CONFIG.MIN_RAMP_PERCENT}
+                        max={BLAST_CONFIG.MAX_RAMP_PERCENT}
+                        value={rampPercent}
+                        onChange={(e) =>
+                          setRampPercent(
+                            Math.min(
+                              BLAST_CONFIG.MAX_RAMP_PERCENT,
+                              Math.max(BLAST_CONFIG.MIN_RAMP_PERCENT, parseInt(e.target.value, 10) || BLAST_CONFIG.DEFAULT_RAMP_PERCENT),
+                            ),
+                          )
+                        }
+                        className="h-9 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  {effectiveMailboxes.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-xs font-semibold text-gray-600 dark:text-gray-400">
+                        Daily sending limit per mailbox (max {BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP}/day)
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {effectiveMailboxes.map((mbx) => (
+                          <div
+                            key={mbx.id}
+                            className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-200 dark:border-gray-700"
+                          >
+                            <span className="text-xs truncate text-gray-700 dark:text-gray-300">{mbx.email}</span>
+                            <Input
+                              type="number"
+                              min={1}
+                              max={BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP}
+                              value={mbx.dailyCap}
+                              onChange={(e) => handleDailyCapChange(mbx.id, parseInt(e.target.value, 10) || 1)}
+                              className="w-16 h-7 text-xs text-center"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="mobile-action-bar flex justify-between pt-2">
@@ -1119,7 +1462,7 @@ export default function BlastPage() {
               </Button>
               <Button
                 onClick={() => setStep(3)}
-                disabled={activeMailboxes.length === 0}
+                disabled={readyCount === 0}
               >
                 Continue <ChevronRight className="w-4 h-4 ml-1" />
               </Button>
@@ -1128,302 +1471,190 @@ export default function BlastPage() {
         </Card>
       )}
 
-      {/* ── STEP 4: SCHEDULE & ETA CALCULATION ─────────────────────────── */}
+      {/* ── STEP 4: SCHEDULE ──────────────────────────────────────────── */}
       {step === 3 && (
         <Card className="rounded-3xl">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <Clock className="w-5 h-5 text-gray-400" />
-              Step 4: Schedule &amp; Safe Pacing
+              <Calendar className="w-5 h-5 text-gray-400" />
+              Step 4: When should we start?
             </CardTitle>
             <CardDescription>
-              Sending is NEVER instant. Emails are batched in groups of 10&ndash;15 with 30&ndash;120s random gaps to mirror human behavior.
+              Emails are sent slowly in small batches between {windowStart} and {windowEnd} IST so they look natural and reach the inbox.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
-            <div className="p-5 rounded-2xl bg-gray-50 dark:bg-gray-800/60 border border-gray-100 dark:border-gray-800 space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-gray-500">
-                  Computed Delivery ETA
-                </span>
-                <Badge variant="outline" className="text-xs">
-                  {daysNeeded === 1 ? 'Completes Today' : `${daysNeeded} Days Required`}
-                </Badge>
-              </div>
-
-              <div className="space-y-2">
-                <p className="text-2xl font-bold text-gray-900 dark:text-white">
-                  {etaDescription}
-                </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <button
+                type="button"
+                onClick={() => setScheduleMode('now')}
+                className={`p-5 rounded-2xl border text-left transition-all space-y-1.5 ${
+                  scheduleMode === 'now'
+                    ? 'border-gray-900 dark:border-white bg-gray-50 dark:bg-gray-800'
+                    : 'border-gray-200 dark:border-gray-800 hover:border-gray-300'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-sm text-gray-900 dark:text-white">Start now</span>
+                  <CheckCircle2 className={`w-4 h-4 ${scheduleMode === 'now' ? 'text-green-600' : 'text-gray-300'}`} />
+                </div>
                 <p className="text-xs text-gray-500 leading-relaxed">
-                  Daily sending capacity of your fleet is {totalFleetDailyCap} emails ({activeMailboxes.length} active mailboxes &times; daily caps). If the list exceeds today&apos;s capacity, unsent emails automatically spill over to subsequent days during the configured {windowStart}&ndash;{windowEnd} window.
+                  Starts right away. If it&apos;s outside {windowStart}–{windowEnd} IST, sending waits until the window opens.
                 </p>
-              </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setScheduleMode('later')}
+                className={`p-5 rounded-2xl border text-left transition-all space-y-1.5 ${
+                  scheduleMode === 'later'
+                    ? 'border-gray-900 dark:border-white bg-gray-50 dark:bg-gray-800'
+                    : 'border-gray-200 dark:border-gray-800 hover:border-gray-300'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-sm text-gray-900 dark:text-white">Start at a date &amp; time</span>
+                  <CheckCircle2 className={`w-4 h-4 ${scheduleMode === 'later' ? 'text-green-600' : 'text-gray-300'}`} />
+                </div>
+                <p className="text-xs text-gray-500 leading-relaxed">
+                  Pick a date and time to begin. Sending still respects your {windowStart}–{windowEnd} IST hours.
+                </p>
+              </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="p-4 rounded-2xl border border-gray-200 dark:border-gray-800 space-y-2">
-                <p className="text-xs font-semibold text-gray-500 uppercase">Batch Rhythm</p>
-                <p className="text-sm font-medium text-gray-800 dark:text-gray-200">
-                  10&ndash;15 emails / batch &bull; 30&ndash;120s random gap
-                </p>
-                <p className="text-xs text-gray-400">
-                  Prevents ESP burst-detection flags on Google, Microsoft, and Yahoo.
-                </p>
+            {scheduleMode === 'later' && (
+              <div className="p-4 rounded-2xl bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 space-y-2">
+                <Label htmlFor="scheduleDateTimeInput" className="text-xs font-semibold">
+                  Start date and time
+                </Label>
+                <Input
+                  id="scheduleDateTimeInput"
+                  type="datetime-local"
+                  value={scheduledDateTime}
+                  onChange={(e) => setScheduledDateTime(e.target.value)}
+                  className="max-w-xs h-10 text-sm bg-white dark:bg-gray-900"
+                />
+                {!isScheduleValid && (
+                  <p className="text-xs text-red-600">Please pick a date and time in the future.</p>
+                )}
               </div>
+            )}
 
-              <div className="p-4 rounded-2xl border border-gray-200 dark:border-gray-800 space-y-2">
-                <p className="text-xs font-semibold text-gray-500 uppercase">Seed Probe Interval</p>
-                <p className="text-sm font-medium text-gray-800 dark:text-gray-200">
-                  Seed check dispatched every ~11th email
-                </p>
-                <p className="text-xs text-gray-400">
-                  Rotates through 6&ndash;8 seed addresses. Evaluates inbox vs spam placement.
-                </p>
-              </div>
+            <div className="p-4 rounded-2xl bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800 text-xs sm:text-sm text-gray-600 dark:text-gray-300">
+              Estimated delivery time: <strong>{estimatedFinishDateLabel}</strong> at ~{totalDailyCapacity} emails/day.
             </div>
 
             <div className="mobile-action-bar flex justify-between pt-2">
               <Button variant="outline" onClick={() => setStep(2)}>
                 <ChevronLeft className="w-4 h-4 mr-1" /> Back
               </Button>
-              <Button onClick={() => setStep(4)}>
-                Review &amp; Confirm <ChevronRight className="w-4 h-4 ml-1" />
+              <Button onClick={() => setStep(4)} disabled={!isScheduleValid}>
+                Continue <ChevronRight className="w-4 h-4 ml-1" />
               </Button>
             </div>
           </CardContent>
         </Card>
       )}
 
-      {/* ── STEP 5: CONFIRM & START ────────────────────────────────────── */}
+      {/* ── STEP 5: CONFIRM ───────────────────────────────────────────── */}
       {step === 4 && (
         <Card className="rounded-3xl">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <ShieldCheck className="w-5 h-5 text-gray-400" />
-              Step 5: Review &amp; Compliance Consent
+              Step 5: Review &amp; Start
             </CardTitle>
             <CardDescription>
-              Confirm campaign details, auto-rules safeguards, and anti-spam compliance consent.
+              Check the details below and click Start sending when you&apos;re ready.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
-            {/* Provider Mode Selection */}
-            <div className="p-4 rounded-2xl border border-gray-200 dark:border-gray-800 space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-wider text-gray-500">
-                    Sending Engine Mode
-                  </p>
-                  <p className="text-sm font-medium text-gray-900 dark:text-white mt-0.5">
-                    {providerMode === 'simulation' ? 'Simulation Sandbox (No Real Emails Sent)' : 'Connected Google Workspace (Gmail API)'}
-                  </p>
-                </div>
-                <Badge variant={providerMode === 'live' ? 'destructive' : 'secondary'} className="capitalize">
-                  {providerMode}
-                </Badge>
+            {/* One Plain Summary */}
+            <div className="p-5 rounded-2xl bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 space-y-3 text-sm">
+              <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-gray-200 dark:border-gray-700">
+                <span className="text-gray-500">People</span>
+                <span className="font-semibold text-gray-900 dark:text-white">
+                  {validRecipients.length.toLocaleString()} {validRecipients.length === 1 ? 'person' : 'people'}
+                </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProviderMode('simulation');
-                    setStartError(null);
-                  }}
-                  className={`p-3.5 rounded-xl border text-left transition-all ${
-                    providerMode === 'simulation'
-                      ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/20 shadow-xs'
-                      : 'border-gray-200 dark:border-gray-800 hover:border-gray-300 dark:hover:border-gray-700'
-                  }`}
-                >
-                  <p className="text-xs font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
-                    <CheckCircle2 className={`w-3.5 h-3.5 ${providerMode === 'simulation' ? 'text-blue-600' : 'text-gray-400'}`} />
-                    Simulation Mode (Recommended for testing)
-                  </p>
-                  <p className="text-[11px] text-gray-500 mt-1 leading-relaxed">
-                    Zero real emails dispatched. Simulates parallel batches, seed checks, bounces, and failover reallocation safely.
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProviderMode('live');
-                    setStartError(null);
-                  }}
-                  className={`p-3.5 rounded-xl border text-left transition-all ${
-                    providerMode === 'live'
-                      ? 'border-red-500 bg-red-50/50 dark:bg-red-950/20 shadow-xs'
-                      : 'border-gray-200 dark:border-gray-800 hover:border-gray-300 dark:hover:border-gray-700'
-                  }`}
-                >
-                  <p className="text-xs font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
-                    <AlertCircle className={`w-3.5 h-3.5 ${providerMode === 'live' ? 'text-red-600' : 'text-gray-400'}`} />
-                    Live Google Workspace Mode
-                  </p>
-                  <p className="text-[11px] text-gray-500 mt-1 leading-relaxed">
-                    Uses the Workspace accounts connected on the Domains page. Requires verified domains, a seed inbox, healthy senders and a spare.
-                  </p>
-                </button>
+              <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-gray-200 dark:border-gray-700">
+                <span className="text-gray-500">Mailboxes</span>
+                <span className="font-semibold text-gray-900 dark:text-white text-right">
+                  {readyMailboxes.map((m) => m.email).join(', ')}
+                </span>
               </div>
 
-              {providerMode === 'live' && (
-                <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/60 dark:border-amber-900/40 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>
-                    <strong>Live Mode Safety Requirements:</strong> Valid physical business address, sender name, and opt-out link are legally enforced. Google Service Account credentials must be configured in <code>.env.local</code>.
-                  </span>
-                </div>
-              )}
+              <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-gray-200 dark:border-gray-700">
+                <span className="text-gray-500">Emails per day</span>
+                <span className="font-semibold text-gray-900 dark:text-white">
+                  About {totalDailyCapacity} per day (grows automatically while healthy)
+                </span>
+              </div>
+
+              <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-gray-200 dark:border-gray-700">
+                <span className="text-gray-500">Starts</span>
+                <span className="font-semibold text-gray-900 dark:text-white">
+                  {scheduleMode === 'now'
+                    ? `Right away (${windowStart}–${windowEnd} IST)`
+                    : `${new Date(scheduledDateTime).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} (${windowStart}–${windowEnd} IST)`}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-gray-200 dark:border-gray-700">
+                <span className="text-gray-500">Estimated finish date</span>
+                <span className="font-semibold text-gray-900 dark:text-white">
+                  {estimatedFinishDateLabel}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap justify-between gap-2">
+                <span className="text-gray-500">Subject line</span>
+                <span className="font-semibold text-gray-900 dark:text-white truncate max-w-md">
+                  {subject}
+                </span>
+              </div>
             </div>
 
-            {/* Pre-Flight Test Send Box */}
-            <div className="p-4 rounded-2xl bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 space-y-3">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400">
-                  Pre-Flight Test Send
-                </p>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                  Send a single test email with current message personalization and CAN-SPAM footer to your own address before launching.
-                </p>
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                <Input
-                  type="email"
-                  placeholder="Enter your personal or test address (e.g. founder@domain.com)"
-                  value={testEmail}
-                  onChange={(e) => setTestEmail(e.target.value)}
-                  className="text-xs bg-white dark:bg-gray-900 h-9"
-                />
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={handleTestSend}
-                  disabled={isTesting || !testEmail}
-                  className="shrink-0 h-9 text-xs"
-                >
-                  <Mail className="w-3.5 h-3.5 mr-1.5" />
-                  {isTesting ? 'Sending Test...' : 'Send Test Email'}
-                </Button>
-              </div>
-
-              {testResult && (
-                <div
-                  className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
-                    testResult.success
-                      ? 'bg-green-50/80 dark:bg-green-950/30 border-green-200 dark:border-green-900 text-green-800 dark:text-green-300'
-                      : 'bg-red-50/80 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-800 dark:text-red-300'
-                  }`}
-                >
-                  {testResult.success ? (
-                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-green-600 dark:text-green-400" />
-                  ) : (
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
-                  )}
-                  <div className="space-y-0.5">
-                    <p className="font-semibold">
-                      {testResult.success ? 'Test Send Successful!' : 'Test Send Failed'}
-                    </p>
-                    {testResult.messageId && (
-                      <p className="text-[11px] font-mono">
-                        Message-ID: {testResult.messageId} ({testResult.mode} mode)
-                      </p>
-                    )}
-                    {testResult.notice && <p className="text-[11px]">{testResult.notice}</p>}
-                    {testResult.error && <p className="text-[11px]">{testResult.error}</p>}
-                  </div>
-                </div>
-              )}
-            </div>
+            <p className="text-xs text-gray-500 leading-relaxed">
+              Built-in protection: If any mailbox runs into delivery trouble, it pauses automatically, moves remaining emails to a healthy mailbox, and honors all unsubscribe requests.
+            </p>
 
             {startError && (
-              <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-800 dark:text-red-300 flex items-start gap-2.5">
+              <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs sm:text-sm text-red-800 dark:text-red-300 flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
-                <div className="space-y-1">
-                  <p className="font-bold">Campaign Launch Blocked</p>
-                  <p className="leading-relaxed">{startError}</p>
+                <div>
+                  <p className="font-semibold">Could not start campaign</p>
+                  <p className="mt-0.5">{startError}</p>
                 </div>
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-              <div className="p-4 rounded-2xl bg-gray-50 dark:bg-gray-800/60 space-y-1">
-                <p className="text-xs text-gray-400">Target Recipients</p>
-                <p className="font-semibold text-gray-900 dark:text-white">
-                  {validRecipients.length} valid contacts
-                </p>
-                <p className="text-xs text-gray-500">De-duplicated &amp; suppression verified</p>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-gray-50 dark:bg-gray-800/60 space-y-1">
-                <p className="text-xs text-gray-400">Pacing &amp; ETA</p>
-                <p className="font-semibold text-gray-900 dark:text-white">
-                  {daysNeeded === 1 ? '1 Day (Today)' : `${daysNeeded} Days`}
-                </p>
-                <p className="text-xs text-gray-500">Window: {windowStart}&ndash;{windowEnd}</p>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-gray-50 dark:bg-gray-800/60 space-y-1">
-                <p className="text-xs text-gray-400">Subject</p>
-                <p className="font-semibold text-gray-900 dark:text-white truncate">
-                  {subject}
-                </p>
-                <p className="text-xs text-gray-500">Personalized with {"{{name}}"}</p>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-gray-50 dark:bg-gray-800/60 space-y-1">
-                <p className="text-xs text-gray-400">Fleet Capacity</p>
-                <p className="font-semibold text-gray-900 dark:text-white">
-                  {activeMailboxes.length} mailboxes &bull; {totalFleetDailyCap}/day cap
-                </p>
-                <p className="text-xs text-gray-500">Failover reallocation active</p>
-              </div>
-            </div>
-
-            {/* Auto Rules Highlights */}
-            <div className="p-4 rounded-2xl border border-gray-200 dark:border-gray-800 space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-wider text-gray-500">
-                Active Automated Safety Guardrails
-              </p>
-              <ul className="text-xs text-gray-600 dark:text-gray-300 space-y-1.5 list-disc pl-4">
-                <li>Seed spam placement 2 of last 3 &rarr; Auto-pause mailbox, flag domain on watch.</li>
-                <li>Bounce rate &gt;3% (once at least 50 sent) &rarr; Auto-pause mailbox.</li>
-                <li>2 or more mailboxes flagged on one domain &rarr; Auto-pause entire domain.</li>
-                <li>Upon pause &rarr; Move unsent emails to healthy mailboxes; never resend to sent contacts.</li>
-                <li>Late bounces &amp; delayed signals monitored constantly (absence of signal is not proof of safety).</li>
-              </ul>
-            </div>
-
-            {/* Mandatory Compliance Checkbox */}
-            <div className="p-5 rounded-2xl bg-gray-50 dark:bg-gray-800/60 border-2 border-gray-200 dark:border-gray-700 flex items-start gap-3">
+            {/* Compliance Consent */}
+            <div className="p-4 rounded-2xl bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 flex items-start gap-3">
               <Checkbox
                 id="consentCheck"
                 checked={consent}
                 onCheckedChange={(checked) => setConsent(Boolean(checked))}
-                className="mt-1"
+                className="mt-0.5"
               />
-              <div className="space-y-1">
-                <Label htmlFor="consentCheck" className="font-medium text-gray-900 dark:text-white cursor-pointer">
-                  Consent &amp; CAN-SPAM Compliance Agreement
-                </Label>
-                <p className="text-xs text-gray-600 dark:text-gray-400 leading-relaxed">
-                  &ldquo;This list is relevant to my business and I will honour opt-outs&rdquo;. I acknowledge that every outbound message contains valid physical street address details, an opt-out mechanism, and that unsubscribes/bounces are automatically suppressed from future sends.
-                </p>
-              </div>
+              <Label htmlFor="consentCheck" className="text-xs sm:text-sm font-normal text-gray-700 dark:text-gray-300 cursor-pointer leading-relaxed">
+                These people expect emails from my business, and I will honor all unsubscribe requests automatically.
+              </Label>
             </div>
 
-            <div className="mobile-action-bar flex justify-between pt-2">
+            <div className="mobile-action-bar flex justify-between items-center pt-2">
               <Button variant="outline" onClick={() => setStep(3)}>
                 <ChevronLeft className="w-4 h-4 mr-1" /> Back
               </Button>
               <Button
+                size="lg"
                 onClick={handleStartCampaign}
-                disabled={!consent || isStarting}
-                className="min-w-[160px]"
+                disabled={!consent || isStarting || readyCount === 0}
+                className="min-w-[180px] rounded-xl text-base"
               >
-                <Send className="w-4 h-4 mr-2" /> {isStarting ? 'Saving Campaign…' : 'Start Campaign'}
+                <Send className="w-4 h-4 mr-2" />
+                {isStarting ? 'Starting...' : 'Start sending'}
               </Button>
             </div>
           </CardContent>

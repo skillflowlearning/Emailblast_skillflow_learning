@@ -19,7 +19,6 @@ import AccountPanel from './AccountPanel';
 const navItems = [
   { label: 'Services', href: '/services', icon: LayoutGrid },
   { label: 'Campaigns', href: '/campaigns', icon: Send },
-  { label: 'Temporary test', href: '/app/blast/test', icon: Send },
   { label: 'Domains', href: '/domains', icon: Globe },
   { label: 'Reports', href: '/reports', icon: BarChart3 },
   { label: 'Settings', href: '/settings', icon: Settings },

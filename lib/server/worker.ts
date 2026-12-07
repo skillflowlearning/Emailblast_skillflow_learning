@@ -4,11 +4,12 @@ import { MockMailProvider, MockBounceSource, MockSeedChecker } from '../services
 import { GmailMailProvider, GmailBounceSource, GmailSeedChecker, SeedLookupError } from '../services/gmailProvider';
 import type { MailProvider, SendEmailParams, SeedChecker } from '../types/blast';
 import type { Workspace, WorkspaceStore, SavedCampaign, HealthJob } from './model';
-import { connectedTokenResolver } from './google';
+import { connectedTokenResolver, configuredAppUrl } from './google';
 import { recalculateDue } from './schedule';
 import { seal } from './secrets';
 import { domainCapacity } from './domains';
 import { BLAST_CONFIG } from '../config/blastConfig';
+import { renderEmailContent } from '../services/emailFormatting';
 
 const LEASE_MS = 5 * 60000;
 const blocked = (message: string) => Object.assign(new Error(message), { deliveryNotStarted: true });
@@ -89,7 +90,23 @@ export class BackgroundWorker {
   async processOwner(owner: string) {
     const leaseToken = randomUUID(); const now = Date.now();
     const claimed = await this.store.transact(owner, (workspace) => {
-      if (workspace.killSwitch || (workspace.lease && workspace.lease.until > now) || workspace.nextDueAt > now) return false;
+      if (workspace.killSwitch || (workspace.lease && workspace.lease.until > now)) return false;
+      for (const saved of Object.values(workspace.campaigns)) {
+        if (saved.state.campaign.status === 'scheduled' && (saved.state.campaign.scheduledAt || 0) <= now) {
+          saved.state.campaign.status = 'running';
+          saved.state.campaign.updatedAt = now;
+          saved.state.events.unshift({
+            id: randomUUID(),
+            campaignId: saved.state.campaign.id,
+            timestamp: now,
+            level: 'info',
+            title: 'Campaign Started',
+            description: 'Scheduled start time reached. Sending will begin during your sending window.',
+          });
+          recalculateDue(workspace, now);
+        }
+      }
+      if (workspace.nextDueAt > now) return false;
       recoverAbandonedAttempts(workspace, now);
       clearStaleHealthJobs(workspace, now);
       workspace.lease = { token: leaseToken, until: now + LEASE_MS }; workspace.workerHeartbeat = now;
@@ -153,20 +170,70 @@ export class BackgroundWorker {
         if (recipient) recipient.status = 'sending';
       });
       let outbound = { ...params, rfcMessageId };
-      if (!health && process.env.NEXT_PUBLIC_APP_URL) {
-        const token = await seal({ owner, email: params.toEmail.toLowerCase(), expires: Date.now() + 10 * 365 * 86400000 });
-        const landing = new URL('/unsubscribe', process.env.NEXT_PUBLIC_APP_URL); landing.searchParams.set('token', token);
-        const endpoint = new URL('/api/unsubscribe', process.env.NEXT_PUBLIC_APP_URL); endpoint.searchParams.set('token', token);
+      const appUrl = configuredAppUrl();
+      if (!health) {
+        let landingHref: string | undefined;
+        let endpointHref: string | undefined;
+        let openTrackingPixelUrl: string | undefined;
+        let rewriteHref: ((url: string) => Promise<string>) | undefined;
         const domain = params.fromEmail.split('@')[1] || 'skillflowlearning.in';
-        const replacedBody = params.body.replace(/\[Unsubscribe(?: Link)?\]/gi, landing.href);
-        const bodyWithUnsub = replacedBody.includes(landing.href) ? replacedBody : `${replacedBody}\nUnsubscribe: ${landing.href}`;
-        outbound = {
-          ...outbound,
-          unsubscribeUrl: endpoint.href,
-          listUnsubscribeHeader: `<mailto:unsubscribe@${domain}?subject=unsubscribe>, <${endpoint.href}>`,
-          listUnsubscribePostHeader: 'List-Unsubscribe=One-Click',
-          body: bodyWithUnsub,
-        };
+
+        if (appUrl) {
+          const token = await seal({ owner, email: params.toEmail.toLowerCase(), expires: Date.now() + 10 * 365 * 86400000 });
+          const landing = new URL('/unsubscribe', appUrl); landing.searchParams.set('token', token);
+          const endpoint = new URL('/api/unsubscribe', appUrl); endpoint.searchParams.set('token', token);
+          landingHref = landing.href;
+          endpointHref = endpoint.href;
+
+          if (!params.seedToken && params.recipientId) {
+            const openToken = await seal({ owner, campaignId, recipientId: params.recipientId, expires: Date.now() + 90 * 86400000 });
+            const openUrl = new URL('/api/track/open', appUrl);
+            openUrl.searchParams.set('token', openToken);
+            openTrackingPixelUrl = openUrl.href;
+
+            rewriteHref = async (url: string) => {
+              const clickToken = await seal({
+                owner,
+                campaignId,
+                recipientId: params.recipientId!,
+                url,
+                expires: Date.now() + 90 * 86400000,
+              });
+              const clickUrl = new URL('/api/track/click', appUrl);
+              clickUrl.searchParams.set('token', clickToken);
+              return clickUrl.href;
+            };
+          }
+        }
+
+        if (!params.seedToken) {
+          const rendered = await renderEmailContent({
+            body: params.body,
+            unsubscribeUrl: landingHref,
+            openTrackingPixelUrl,
+            rewriteHref,
+          });
+          outbound = {
+            ...outbound,
+            ...(endpointHref ? {
+              unsubscribeUrl: endpointHref,
+              listUnsubscribeHeader: `<mailto:unsubscribe@${domain}?subject=unsubscribe>, <${endpointHref}>`,
+              listUnsubscribePostHeader: 'List-Unsubscribe=One-Click',
+            } : {}),
+            body: rendered.text,
+            html: rendered.html,
+          };
+        } else if (landingHref && endpointHref) {
+          const replacedBody = params.body.replace(/\[Unsubscribe(?: Link)?\]/gi, landingHref);
+          const bodyWithUnsub = replacedBody.includes(landingHref) ? replacedBody : `${replacedBody}\nUnsubscribe: ${landingHref}`;
+          outbound = {
+            ...outbound,
+            unsubscribeUrl: endpointHref,
+            listUnsubscribeHeader: `<mailto:unsubscribe@${domain}?subject=unsubscribe>, <${endpointHref}>`,
+            listUnsubscribePostHeader: 'List-Unsubscribe=One-Click',
+            body: bodyWithUnsub,
+          };
+        }
       }
       let sent;
       try {

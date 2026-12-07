@@ -21,7 +21,8 @@ export async function enqueueOwner(ownerId: string, store: WorkspaceStore) {
   if (!queue) return { enqueued: false as const, reason: 'BLAST_TASKS_QUEUE is not configured' };
   const workspace = await store.read(ownerId);
   if (workspace.nextDueAt === NEVER) return { enqueued: false as const, reason: 'No due work' };
-  const base = process.env.BLAST_WORKER_URL || process.env.NEXT_PUBLIC_APP_URL; const serviceAccountEmail = process.env.BLAST_WORKER_SERVICE_ACCOUNT;
+  const rawAppUrl = (process.env.NEXT_PUBLIC_APP_URL || '').replace(/^NEXT_PUBLIC_APP_URL=/, '');
+  const base = process.env.BLAST_WORKER_URL || rawAppUrl; const serviceAccountEmail = process.env.BLAST_WORKER_SERVICE_ACCOUNT;
   if (!base?.startsWith('https://') || !serviceAccountEmail) throw new Error('Configure the HTTPS app/worker URL and BLAST_WORKER_SERVICE_ACCOUNT.');
   const name = createHash('sha256').update(`${ownerId}:${workspace.version}:${workspace.nextDueAt}`).digest('hex');
   const auth = cloudTasksAuth();
@@ -41,7 +42,8 @@ export async function enqueueOwner(ownerId: string, store: WorkspaceStore) {
 }
 export async function verifyWorker(request: NextRequest) {
   const token = request.headers.get('authorization')?.replace(/^Bearer /i, '');
-  const audienceBase = process.env.BLAST_WORKER_URL || process.env.NEXT_PUBLIC_APP_URL;
+  const rawAppUrl = (process.env.NEXT_PUBLIC_APP_URL || '').replace(/^NEXT_PUBLIC_APP_URL=/, '');
+  const audienceBase = process.env.BLAST_WORKER_URL || rawAppUrl;
   if (!token || !audienceBase || !process.env.BLAST_WORKER_SERVICE_ACCOUNT) throw new Error('Worker authentication required.');
   const identity = (await new OAuth2Client().verifyIdToken({ idToken: token, audience: new URL(audienceBase).origin })).getPayload();
   if (!identity?.email_verified || identity.email !== process.env.BLAST_WORKER_SERVICE_ACCOUNT) throw new Error('Worker identity is not authorized.');

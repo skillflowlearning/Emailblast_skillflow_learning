@@ -136,7 +136,7 @@ test('a full batch waits two minutes for signal evaluation before any next send'
   assert.equal(next.mailboxes[0].signalCheckAt, undefined);
   next = (await f.engine.processMailboxBatch('a', next)).updatedState;
   assert.equal(f.sent.length, 11);
-  assert.equal(f.sent[10].toEmail, BLAST_CONFIG.DEFAULT_SEEDS[0]);
+  assert.equal(f.sent[10].toEmail, 'seed1@test.invalid');
   assert.ok(f.sent[10].seedToken);
   assert.equal(next.mailboxes[0].sentToday, 11);
 });

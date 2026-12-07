@@ -5,11 +5,6 @@
  */
 
 export const BLAST_CONFIG = {
-  // Provider Mode: 'simulation' (default) or 'live'
-  PROVIDER_MODE: (process.env.NEXT_PUBLIC_BLAST_PROVIDER_MODE ||
-    process.env.BLAST_PROVIDER_MODE ||
-    'simulation') as 'simulation' | 'live',
-
   // Google Workspace API Scopes (Domain-Wide Delegation)
   GMAIL_SCOPES: [
     'https://www.googleapis.com/auth/gmail.send',
@@ -68,15 +63,6 @@ export const BLAST_CONFIG = {
   // Seed List Monitoring
   SEED_INTERVAL: 11, // Send a periodic seed probe every ~11th email / between batches
   LIVE_SEEDS: (process.env.BLAST_SEED_EMAILS || '').split(',').map((email) => email.trim()).filter(Boolean),
-  DEFAULT_SEEDS: [
-    'seed.inbox1@inboxprobe.org',
-    'seed.inbox2@deliverability-test.io',
-    'seed.inbox3@seedchecker.dev',
-    'seed.inbox4@mailpulse-seeds.com',
-    'seed.inbox5@inboxmonitor.net',
-    'seed.inbox6@spamwatch-node.co',
-    'seed.inbox7@seedlab-audit.org',
-  ],
 
   // Auto Safety Rules Thresholds (Phase 3)
   // 1. Seed spam placement: 2 of last 3 in spam -> pause mailbox (never the whole account), domain 'watch'
@@ -100,115 +86,6 @@ export const BLAST_CONFIG = {
   COOLDOWN_EXTEND_HOURS: 24, // Extend cooldown by 24h if automatic recovery probe fails
   DOMAIN_COOLDOWN_HOURS: 72, // Cooldown when an entire domain is paused
   RESUME_DAILY_CAP_INITIAL: 8, // Resume at reduced cap (8/day) after cooldown + passing recovery probe, then ramp up again
-
-  // Default Demo Mailbox Fleet (3 domains x 3 mailboxes + 1 spare mailbox)
-  DEFAULT_DOMAINS: [
-    {
-      id: 'dom-1',
-      name: 'mail.acme-sales.com',
-      status: 'active' as const,
-    },
-    {
-      id: 'dom-2',
-      name: 'outreach.acme-connect.net',
-      status: 'active' as const,
-    },
-    {
-      id: 'dom-3',
-      name: 'dispatch.acme-growth.io',
-      status: 'active' as const,
-    },
-  ],
-
-  DEFAULT_MAILBOXES: [
-    // Domain 1: 3 mailboxes
-    {
-      id: 'mbx-1',
-      email: 'alex@mail.acme-sales.com',
-      displayName: 'Alex (Sales 1)',
-      domainId: 'dom-1',
-      dailyCap: 30,
-      status: 'active' as const,
-    },
-    {
-      id: 'mbx-2',
-      email: 'jordan@mail.acme-sales.com',
-      displayName: 'Jordan (Sales 2)',
-      domainId: 'dom-1',
-      dailyCap: 30,
-      status: 'active' as const,
-    },
-    {
-      id: 'mbx-3',
-      email: 'taylor@mail.acme-sales.com',
-      displayName: 'Taylor (Sales 3)',
-      domainId: 'dom-1',
-      dailyCap: 30,
-      status: 'active' as const,
-    },
-
-    // Domain 2: 3 mailboxes
-    {
-      id: 'mbx-4',
-      email: 'chris@outreach.acme-connect.net',
-      displayName: 'Chris (Outreach 1)',
-      domainId: 'dom-2',
-      dailyCap: 30,
-      status: 'active' as const,
-    },
-    {
-      id: 'mbx-5',
-      email: 'sam@outreach.acme-connect.net',
-      displayName: 'Sam (Outreach 2)',
-      domainId: 'dom-2',
-      dailyCap: 30,
-      status: 'active' as const,
-    },
-    {
-      id: 'mbx-6',
-      email: 'morgan@outreach.acme-connect.net',
-      displayName: 'Morgan (Outreach 3)',
-      domainId: 'dom-2',
-      dailyCap: 30,
-      status: 'active' as const,
-    },
-
-    // Domain 3: 3 mailboxes
-    {
-      id: 'mbx-7',
-      email: 'pat@dispatch.acme-growth.io',
-      displayName: 'Pat (Growth 1)',
-      domainId: 'dom-3',
-      dailyCap: 30,
-      status: 'active' as const,
-    },
-    {
-      id: 'mbx-8',
-      email: 'riley@dispatch.acme-growth.io',
-      displayName: 'Riley (Growth 2)',
-      domainId: 'dom-3',
-      dailyCap: 30,
-      status: 'active' as const,
-    },
-    {
-      id: 'mbx-9',
-      email: 'avery@dispatch.acme-growth.io',
-      displayName: 'Avery (Growth 3)',
-      domainId: 'dom-3',
-      dailyCap: 30,
-      status: 'active' as const,
-    },
-
-    // 1 Spare Mailbox for fallback
-    {
-      id: 'mbx-spare',
-      email: 'backup@dispatch.acme-growth.io',
-      displayName: 'Spare Mailbox (Backup)',
-      domainId: 'dom-3',
-      dailyCap: 30,
-      status: 'spare' as const,
-    },
-  ],
 };
 
 /**

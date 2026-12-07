@@ -122,6 +122,14 @@ export async function POST(request: NextRequest) {
           if (mailbox.healthFlaggedAt) { mailbox.dailyCap = 8; mailbox.healthFlaggedAt = undefined; mailbox.healthSentBaseline = mailbox.totalSent; mailbox.healthBounceBaseline = mailbox.bouncesCount; mailbox.recentSeedPlacements = []; }
         }
         mailbox.status = body.status; mailbox.lastControlAt = Date.now();
+      } else if (body.action === 'mailbox-cap') {
+        const mailbox = workspace.mailboxes.find((m) => m.id === body.id); if (!mailbox) throw new Error('Mailbox not found.');
+        const domain = workspace.domains.find((d) => d.id === mailbox.domainId);
+        const maxAllowed = Math.min(BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP, domain?.dailyBudget || BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP);
+        const nextCap = Math.floor(Number(body.dailyCap));
+        if (!Number.isFinite(nextCap) || nextCap < 1) throw new Error('Enter a valid daily limit (1–50).');
+        mailbox.dailyCap = Math.min(maxAllowed, nextCap);
+        mailbox.lastControlAt = Date.now();
       } else if (body.action === 'disconnect') {
         const connection = workspace.connections.find((c) => c.id === body.id); if (!connection) throw new Error('Connection not found.');
         connection.revoked = true; connection.refreshToken = '';

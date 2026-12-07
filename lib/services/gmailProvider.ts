@@ -120,25 +120,32 @@ export async function getGoogleMailboxAccessToken(mailboxEmail: string): Promise
 }
 
 /**
- * Builds RFC 2822 MIME plain-text message with required compliance headers
+ * Builds RFC 2822 MIME message (multipart/alternative when HTML is provided, else plain text)
+ * with required compliance headers.
  */
 export function buildMimeMessage(params: SendEmailParams): string {
   const domain = params.fromEmail.split('@')[1] || 'domain.com';
   const messageId = params.rfcMessageId || `<blast-${Date.now()}-${crypto.randomBytes(6).toString('hex')}@${domain}>`;
 
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://' + domain;
+  const rawAppUrl = (process.env.NEXT_PUBLIC_APP_URL || '').replace(/^NEXT_PUBLIC_APP_URL=/, '');
+  const baseUrl = rawAppUrl || 'https://' + domain;
   const unsubEmail = `unsubscribe@${domain}`;
   const unsubHttp = params.unsubscribeUrl || `${baseUrl}/unsubscribe?token=${encodeURIComponent(params.toEmail)}`;
+
+  const cleanHeader = (val: string) => val.replace(/[\r\n]+/g, ' ').trim();
+  const safeFromName = cleanHeader(params.fromName).replace(/"/g, '');
+  const safeToName = params.toName ? cleanHeader(params.toName).replace(/"/g, '') : '';
+  const safeSubject = cleanHeader(params.subject);
 
   const listUnsub =
     params.listUnsubscribeHeader || `<mailto:${unsubEmail}?subject=unsubscribe>, <${unsubHttp}>`;
   const listUnsubPost = params.listUnsubscribePostHeader || 'List-Unsubscribe=One-Click';
 
-  const lines: string[] = [
-    `From: "${params.fromName.replace(/"/g, '')}" <${params.fromEmail}>`,
-    `To: ${params.toName ? `"${params.toName.replace(/"/g, '')}" <${params.toEmail}>` : params.toEmail}`,
-    `Reply-To: <${params.replyTo || params.fromEmail}>`,
-    `Subject: =?UTF-8?B?${Buffer.from(params.subject).toString('base64')}?=`,
+  const headers: string[] = [
+    `From: "${safeFromName}" <${params.fromEmail}>`,
+    `To: ${safeToName ? `"${safeToName}" <${params.toEmail}>` : params.toEmail}`,
+    `Reply-To: <${cleanHeader(params.replyTo || params.fromEmail)}>`,
+    `Subject: =?UTF-8?B?${Buffer.from(safeSubject).toString('base64')}?=`,
     `Date: ${new Date().toUTCString()}`,
     `Message-ID: ${messageId}`,
     `X-Blast-Campaign: ${params.campaignId || 'default'}`,
@@ -147,13 +154,37 @@ export function buildMimeMessage(params: SendEmailParams): string {
     `List-Unsubscribe: ${listUnsub}`,
     `List-Unsubscribe-Post: ${listUnsubPost}`,
     'MIME-Version: 1.0',
+  ];
+
+  if (params.html) {
+    const boundary = `----=_MailFlow_${crypto.randomBytes(8).toString('hex')}`;
+    return [
+      ...headers,
+      `Content-Type: multipart/alternative; boundary="${boundary}"`,
+      '',
+      `--${boundary}`,
+      'Content-Type: text/plain; charset=UTF-8',
+      'Content-Transfer-Encoding: 8bit',
+      '',
+      params.body,
+      '',
+      `--${boundary}`,
+      'Content-Type: text/html; charset=UTF-8',
+      'Content-Transfer-Encoding: 8bit',
+      '',
+      params.html,
+      '',
+      `--${boundary}--`,
+    ].join('\r\n');
+  }
+
+  return [
+    ...headers,
     'Content-Type: text/plain; charset=UTF-8',
     'Content-Transfer-Encoding: 8bit',
     '',
     params.body,
-  ];
-
-  return lines.join('\r\n');
+  ].join('\r\n');
 }
 
 /**
@@ -240,6 +271,7 @@ export class GmailMailProvider implements MailProvider {
       replyTo: params.replyTo || params.fromEmail,
       subject: params.subject,
       text: params.body,
+      ...(params.html ? { html: params.html } : {}),
       headers: {
         'X-Blast-Campaign': params.campaignId || 'default',
         'X-Blast-Recipient': params.recipientId || params.toEmail,

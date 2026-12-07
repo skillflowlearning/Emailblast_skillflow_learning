@@ -13,14 +13,14 @@ test('local requests use the active port while production keeps the canonical or
     config.NODE_ENV = 'development';
     config.BLAST_STORAGE = 'memory';
     config.NEXT_PUBLIC_APP_URL = 'http://localhost:3000';
-    assert.doesNotThrow(() => sameOrigin(request('http://localhost:3002/api/temporary-test', 'http://localhost:3002')));
-    assert.throws(() => sameOrigin(request('http://localhost:3002/api/temporary-test', 'http://localhost:3000')));
-    assert.throws(() => sameOrigin(request('http://localhost:3002/api/temporary-test', 'https://other.example')));
-    assert.throws(() => sameOrigin(request('http://localhost:3002/api/temporary-test', 'http://localhost:3002', 'cross-site')));
+    assert.doesNotThrow(() => sameOrigin(request('http://localhost:3002/api/workspace', 'http://localhost:3002')));
+    assert.throws(() => sameOrigin(request('http://localhost:3002/api/workspace', 'http://localhost:3000')));
+    assert.throws(() => sameOrigin(request('http://localhost:3002/api/workspace', 'https://other.example')));
+    assert.throws(() => sameOrigin(request('http://localhost:3002/api/workspace', 'http://localhost:3002', 'cross-site')));
     config.NODE_ENV = 'production';
     config.NEXT_PUBLIC_APP_URL = 'https://mail.example';
-    assert.doesNotThrow(() => sameOrigin(request('https://mail.example/api/temporary-test', 'https://mail.example')));
-    assert.throws(() => sameOrigin(request('http://localhost:3002/api/temporary-test', 'http://localhost:3002')));
+    assert.doesNotThrow(() => sameOrigin(request('https://mail.example/api/workspace', 'https://mail.example')));
+    assert.throws(() => sameOrigin(request('http://localhost:3002/api/workspace', 'http://localhost:3002')));
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete config[key]; else config[key] = value;

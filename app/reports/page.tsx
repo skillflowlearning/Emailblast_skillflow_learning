@@ -129,7 +129,7 @@ export default function ReportsPage() {
             <BarChart3 className="w-4 h-4 text-gray-400" /> Campaign Performance
           </CardTitle>
           <CardDescription className="text-xs">
-            Delivered = accepted by Gmail and not bounced. Plain-text campaigns record opens/clicks only when signed tracking endpoints are hit.
+            Delivered = accepted by Gmail without bouncing. Opens, link clicks, and unsubscribes update automatically.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -137,7 +137,7 @@ export default function ReportsPage() {
             <div className="text-center py-8">
               <Mail className="w-8 h-8 text-gray-300 mx-auto mb-2" />
               <p className="text-sm font-semibold text-gray-700 dark:text-gray-300">No campaign data yet</p>
-              <p className="text-xs text-gray-500 mt-1">Launch a campaign or test run to see metrics here.</p>
+              <p className="text-xs text-gray-500 mt-1">Start a campaign to see live delivery and engagement metrics here.</p>
             </div>
           ) : (
             <div className="overflow-x-auto">

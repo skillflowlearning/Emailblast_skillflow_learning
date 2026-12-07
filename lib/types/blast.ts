@@ -126,6 +126,7 @@ export interface Campaign {
   createdAt: number;
   updatedAt: number;
   completedAt?: number;
+  scheduledAt?: number;
   rootCauseHint?: string;
   providerMode?: ProviderMode;
 }
@@ -190,6 +191,7 @@ export interface SendEmailParams {
   replyTo?: string;
   subject: string;
   body: string;
+  html?: string;
   campaignId?: string;
   recipientId?: string;
   seedToken?: string;

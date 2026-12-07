@@ -440,7 +440,7 @@ export class BlastEngine {
     if (!state.simulationMode && !inSendingWindow(state.campaign, now)) return result();
     const pending = state.recipients.find((r) => r.mailboxId === mailboxId && r.status === 'pending' && !r.sentAt);
     if (!pending) return result();
-    const seeds = state.simulationMode ? BLAST_CONFIG.DEFAULT_SEEDS : this.seedEmails || BLAST_CONFIG.LIVE_SEEDS;
+    const seeds = state.simulationMode ? (this.seedEmails?.length ? this.seedEmails : ['seed1@test.invalid']) : this.seedEmails || BLAST_CONFIG.LIVE_SEEDS;
     const isSeed = (mailbox.recipientSendsSinceSeed || 0) >= BLAST_CONFIG.SEED_INTERVAL - 1;
     if (!state.simulationMode && (!seeds.length || !state.campaign.senderName.trim() || !state.campaign.businessAddress.trim() || !state.campaign.optOutText.trim())) {
       state.campaign.status = 'alert_paused';
@@ -459,13 +459,16 @@ export class BlastEngine {
     }
     const seedEmail = seeds[state.seedIndex % seeds.length];
     const seedToken = isSeed ? `seed-${state.campaign.id}-${mailbox.id}-${now}-${Math.floor(this.random() * 1e9)}` : undefined;
+    const recipientName = isSeed ? 'there' : (pending.name?.trim() || 'there');
+    const personalizedSubject = state.campaign.subject.replace(/\{\{name\}\}/gi, recipientName);
+    const personalizedBody = state.campaign.body.replace(/\{\{name\}\}/gi, recipientName);
     const footer = `\n\n${state.campaign.senderName}\n${state.campaign.businessAddress}\n${state.campaign.optOutText}`;
     try {
       const sent = await this.mailProvider.sendEmail({
         fromEmail: mailbox.email, fromName: state.campaign.senderName || mailbox.displayName,
         replyTo: mailbox.email, toEmail: isSeed ? seedEmail : pending.email, toName: isSeed ? undefined : pending.name,
-        subject: isSeed ? `${state.campaign.subject} [${seedToken}]` : state.campaign.subject,
-        body: state.campaign.body + footer, campaignId: state.campaign.id,
+        subject: isSeed ? `${personalizedSubject} [${seedToken}]` : personalizedSubject,
+        body: personalizedBody + footer, campaignId: state.campaign.id,
         recipientId: isSeed ? seedToken : pending.id, seedToken,
       });
       if (!sent.success) throw new Error('Provider did not confirm delivery');

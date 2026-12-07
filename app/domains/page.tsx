@@ -141,7 +141,7 @@ export default function DomainsPage() {
       {workspace?.domains.map((domain) => <DomainCard key={domain.id} domain={domain} busy={busy} action={action} />)}
     </CardContent></Card>
     <Card><CardHeader><CardTitle>2. Connect Google Workspace mailboxes</CardTitle></CardHeader><CardContent className="space-y-4">
-      <p className="text-sm text-gray-500">Connect each independent mailbox. Email is sent from your own domain. A separate owned seed inbox receives health probes.</p>
+      <p className="text-sm text-gray-500">Connect each sending mailbox, plus a separate test inbox you own (called a &ldquo;seed inbox&rdquo;) that receives automatic test emails to make sure you land in Inbox instead of Spam.</p>
       <div className="flex gap-2 flex-wrap">
         <Button disabled={!workspace?.setup.googleConfigured || busy} onClick={() => connect('sender')}>Connect sending mailbox</Button>
         <Button variant="outline" disabled={!workspace?.setup.googleConfigured || busy} onClick={() => connect('seed')}>Connect owned seed inbox</Button>
@@ -153,7 +153,7 @@ export default function DomainsPage() {
       </div>)}
     </CardContent></Card>
     <Card><CardHeader><CardTitle>3. Health checks & spare mailbox</CardTitle></CardHeader><CardContent className="space-y-4">
-      <p className="text-sm text-gray-500">A health test sends a real message to your connected seed inbox. Activation requires a matching Inbox or Promotions result. Recovery checks must happen after cooldown.</p>
+      <p className="text-sm text-gray-500">Before activating a mailbox, we send one quick check email (&ldquo;health probe&rdquo;) to your test inbox to verify it lands in Inbox or Promotions (not Spam). You can also keep one healthy mailbox as a Spare backup.</p>
       {!workspace?.mailboxes.length && <p className="text-sm text-gray-400">Connect your sending mailboxes to see their health here.</p>}
       {workspace?.mailboxes.map((mailbox) => {
         const latestJob = [...(workspace.healthJobs || [])].reverse().find((j) => j.mailboxId === mailbox.id);

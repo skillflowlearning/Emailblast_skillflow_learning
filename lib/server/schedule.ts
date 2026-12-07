@@ -27,6 +27,11 @@ export function recalculateDue(workspace: Workspace, now = Date.now()) {
   }
   for (const saved of Object.values(workspace.campaigns)) {
     const { state } = saved; let campaignDue = NEVER;
+    if (state.campaign.status === 'scheduled') {
+      const targetAt = Math.max(now, state.campaign.scheduledAt || now);
+      const dueAt = state.simulationMode || inSendingWindow(state.campaign, targetAt) ? targetAt : nextWindow(state.campaign, targetAt);
+      saved.nextDueAt = dueAt; due = Math.min(due, dueAt); continue;
+    }
     if (!['running', 'alert_paused'].includes(state.campaign.status)) { saved.nextDueAt = NEVER; continue; }
     for (const mailbox of state.mailboxes) {
       const current = state.simulationMode ? mailbox : workspace.mailboxes.find((m) => m.id === mailbox.id);

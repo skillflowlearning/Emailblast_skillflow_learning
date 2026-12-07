@@ -10,8 +10,27 @@ function text(value: unknown, label: string, max: number) {
   if (typeof value !== 'string' || !value.trim() || value.length > max || /[\r\n]/.test(value) && label !== 'Message') throw new Error(`${label} is missing or too long.`);
   return value.trim();
 }
+function testSimulationFleet(body: Record<string, unknown>): { domains: BlastDomain[]; mailboxes: BlastMailbox[] } {
+  if (Array.isArray(body.domains) && Array.isArray(body.mailboxes) && body.domains.length && body.mailboxes.length) {
+    return {
+      domains: (body.domains as BlastDomain[]).map((d) => ({ ...d })),
+      mailboxes: (body.mailboxes as BlastMailbox[]).map((m) => ({ ...m })),
+    };
+  }
+  return {
+    domains: [{ id: 'sim-dom-1', name: 'sim-1.test.invalid', status: 'active', flaggedMailboxCount: 0 }],
+    mailboxes: [
+      { id: 'mbx-1', email: 'sender1@sim-1.test.invalid', displayName: 'Test Sender 1', domainId: 'sim-dom-1', dailyCap: 30, sentToday: 0, totalSent: 0, bouncesCount: 0, bounceRate: 0, recentSeedPlacements: [], assignedRecipientCount: 0, status: 'active' },
+      { id: 'mbx-spare', email: 'spare@sim-1.test.invalid', displayName: 'Test Spare', domainId: 'sim-dom-1', dailyCap: 30, sentToday: 0, totalSent: 0, bouncesCount: 0, bounceRate: 0, recentSeedPlacements: [], assignedRecipientCount: 0, status: 'spare' },
+    ],
+  };
+}
+
 export function createCampaign(workspace: Workspace, body: Record<string, unknown>): string {
   const simulationMode = body.providerMode !== 'live';
+  if (simulationMode && (process.env.NODE_ENV === 'production' || process.env.BLAST_PROVIDER_MODE === 'live')) {
+    throw new Error('Simulation mode is disabled in live production mode.');
+  }
   if (!simulationMode && process.env.BLAST_PROVIDER_MODE !== 'live') throw new Error('Enable live mode on the server only after Google connections and health checks are ready.');
   const inputs = body.recipients;
   if (!Array.isArray(inputs) || !inputs.length || inputs.length > BLAST_CONFIG.MAX_RECIPIENTS) throw new Error('Import 1–10,000 recipients.');
@@ -27,18 +46,38 @@ export function createCampaign(workspace: Workspace, body: Record<string, unknow
   const selected = Array.isArray(body.mailboxIds) ? body.mailboxIds.filter((id): id is string => typeof id === 'string') : [];
   let domains: BlastDomain[]; let mailboxes: BlastMailbox[];
   if (simulationMode) {
-    domains = BLAST_CONFIG.DEFAULT_DOMAINS.map((d) => ({ ...d, flaggedMailboxCount: 0 }));
-    mailboxes = BLAST_CONFIG.DEFAULT_MAILBOXES.map((m) => ({ ...m, sentToday: 0, totalSent: 0, bouncesCount: 0, bounceRate: 0, recentSeedPlacements: [], assignedRecipientCount: 0 }));
+    const fleet = testSimulationFleet(body);
+    domains = fleet.domains;
+    mailboxes = fleet.mailboxes;
   } else {
     const issues = launchIssues(workspace, selected);
     if (issues.length) throw new Error(issues.join(' '));
     if (process.env.NODE_ENV === 'production' && !process.env.BLAST_TASKS_QUEUE) throw new Error('Configure the authenticated background queue before live launch.');
     // A mailbox cannot be driven by two campaigns at once; its health/timing window is shared.
-    if (Object.values(workspace.campaigns).some((saved) => !saved.state.simulationMode && ['running', 'paused', 'alert_paused'].includes(saved.state.campaign.status))) throw new Error('Finish the existing live campaign before starting another. Mailbox quotas and health are shared.');
+    if (Object.values(workspace.campaigns).some((saved) => !saved.state.simulationMode && ['running', 'scheduled', 'paused', 'alert_paused'].includes(saved.state.campaign.status))) throw new Error('Finish the existing live campaign before starting another. Mailbox quotas and health are shared.');
+    const requestedCaps = (body.mailboxCaps && typeof body.mailboxCaps === 'object') ? (body.mailboxCaps as Record<string, unknown>) : {};
+    for (const m of workspace.mailboxes) {
+      if ((selected.includes(m.id) || m.status === 'spare') && requestedCaps[m.id] !== undefined) {
+        const domain = workspace.domains.find((d) => d.id === m.domainId);
+        const maxAllowed = Math.min(BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP, domain?.dailyBudget || BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP);
+        const nextCap = Math.floor(Number(requestedCaps[m.id]));
+        if (Number.isFinite(nextCap) && nextCap >= 1) {
+          m.dailyCap = Math.min(maxAllowed, nextCap);
+        }
+      }
+    }
     mailboxes = workspace.mailboxes.filter((m) => selected.includes(m.id) || m.status === 'spare').map((m) => ({ ...m }));
     domains = workspace.domains.filter((d) => mailboxes.some((m) => m.domainId === d.id)).map((d) => ({ ...d }));
   }
   const id = randomUUID(); const now = Date.now();
+  let scheduledAt: number | undefined;
+  if (body.scheduledAt !== undefined && body.scheduledAt !== null && body.scheduledAt !== '') {
+    const parsedSchedule = typeof body.scheduledAt === 'number' ? body.scheduledAt : Date.parse(String(body.scheduledAt));
+    if (!Number.isFinite(parsedSchedule) || parsedSchedule > now + 365 * 86400000) {
+      throw new Error('Choose a valid scheduled date and time within the next year.');
+    }
+    if (parsedSchedule > now) scheduledAt = parsedSchedule;
+  }
   const window = body.sendingWindow as { start?: string; end?: string; timeZone?: string } | undefined;
   const start = window?.start || '10:00'; const end = window?.end || '18:00';
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(end) || start >= end) throw new Error('Enter a valid same-day sending window.');
@@ -46,13 +85,16 @@ export function createCampaign(workspace: Workspace, body: Record<string, unknow
     senderName: text(body.senderName, 'Sender name', 100), businessAddress: text(body.businessAddress, 'Business address', 500), optOutText: text(body.optOutText, 'Opt-out text', 500),
     sendingWindow: { start, end, timeZone: 'Asia/Kolkata' }, enableRamp: body.enableRamp !== false,
     rampPercent: Math.max(BLAST_CONFIG.MIN_RAMP_PERCENT, Math.min(BLAST_CONFIG.MAX_RAMP_PERCENT, Number(body.rampPercent) || BLAST_CONFIG.DEFAULT_RAMP_PERCENT)),
-    status: workspace.killSwitch ? 'paused' : 'running', totalRecipients: recipients.length, sentCount: 0, bouncedCount: 0,
+    status: workspace.killSwitch ? 'paused' : scheduledAt ? 'scheduled' : 'running',
+    ...(scheduledAt ? { scheduledAt } : {}),
+    totalRecipients: recipients.length, sentCount: 0, bouncedCount: 0,
     pendingCount: recipients.filter((r) => r.status === 'pending').length, skippedCount: recipients.filter((r) => r.status === 'skipped').length,
     createdAt: now, updatedAt: now, providerMode: simulationMode ? 'simulation' : 'live' };
   const allocation = new BlastEngine().distributeRecipients(recipients, mailboxes);
   workspace.campaigns[id] = { state: { campaign, recipients: allocation.updatedRecipients, mailboxes: allocation.updatedMailboxes, domains,
-    events: [{ id: randomUUID(), campaignId: id, timestamp: now, level: 'info', title: 'Campaign Saved', description: 'Campaign is stored on the server. A background worker drives sending and health checks.' }],
-    seedIndex: 0, simulationMode, simulationSpeedMultiplier: 60, delayedSignalMailboxes: [] }, controlVersion: 0, createdAt: now, nextDueAt: now };
+    events: [{ id: randomUUID(), campaignId: id, timestamp: now, level: 'info', title: scheduledAt ? 'Campaign Scheduled' : 'Campaign Started',
+      description: scheduledAt ? `Scheduled to start on ${new Date(scheduledAt).toLocaleString()}.` : 'Campaign saved. Sending happens in small batches during your sending window.' }],
+    seedIndex: 0, simulationMode, simulationSpeedMultiplier: 60, delayedSignalMailboxes: [] }, controlVersion: 0, createdAt: now, nextDueAt: scheduledAt || now };
   recalculateDue(workspace, now); return id;
 }
 
@@ -71,12 +113,17 @@ export function controlCampaign(workspace: Workspace, id: string, action: string
   const saved = workspace.campaigns[id]; if (!saved) throw new Error('Campaign not found.');
   let state = campaignState(workspace, id); const engine = new BlastEngine();
   if (action === 'pause') state.campaign.status = 'paused';
-  else if (action === 'resume') {
+  else if (action === 'resume' || action === 'start-now') {
     if (workspace.killSwitch) throw new Error('Release the emergency stop first.');
     if (state.recipients.some((r) => r.status === 'sending') || Object.values(workspace.attempts).some((attempt) => attempt.campaignId === id && attempt.status === 'unknown')) throw new Error('An uncertain send needs review before this campaign can resume.');
     if (!state.simulationMode && !state.mailboxes.some((m) => m.status === 'active' && workspace.mailboxes.some((record) => record.id === m.id && record.health?.status === 'healthy')
       && state.domains.some((domain) => domain.id === m.domainId && domain.status !== 'paused'))) throw new Error('A healthy connected mailbox is required to resume.');
-    state.campaign.status = 'running';
+    if (action === 'start-now') {
+      state.campaign.scheduledAt = undefined;
+      state.campaign.status = 'running';
+    } else {
+      state.campaign.status = (state.campaign.scheduledAt || 0) > Date.now() ? 'scheduled' : 'running';
+    }
   } else if (action === 'mailbox') {
     const mailbox = state.mailboxes.find((m) => m.id === target); if (!mailbox) throw new Error('Mailbox not found.');
     if (mailbox.status === 'active') mailbox.status = 'paused';

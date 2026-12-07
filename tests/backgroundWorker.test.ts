@@ -12,8 +12,44 @@ import { recalculateDue } from '../lib/server/schedule';
 import { reconcileDeliveries } from '../lib/server/recovery';
 import type { MailProvider } from '../lib/types/blast';
 
+const testDomains = [
+  { id: 'dom-1', name: 'sim-1.test.invalid', status: 'active' as const, flaggedMailboxCount: 0 },
+  { id: 'dom-2', name: 'sim-2.test.invalid', status: 'active' as const, flaggedMailboxCount: 0 },
+  { id: 'dom-3', name: 'sim-3.test.invalid', status: 'active' as const, flaggedMailboxCount: 0 },
+];
+const testMailboxes = [
+  ...Array.from({ length: 9 }, (_, i) => ({
+    id: `mbx-${i + 1}`,
+    email: `sender${i + 1}@sim-${Math.floor(i / 3) + 1}.test.invalid`,
+    displayName: `Sender ${i + 1}`,
+    domainId: `dom-${Math.floor(i / 3) + 1}`,
+    dailyCap: 30,
+    sentToday: 0,
+    totalSent: 0,
+    bouncesCount: 0,
+    bounceRate: 0,
+    recentSeedPlacements: [],
+    assignedRecipientCount: 0,
+    status: 'active' as const,
+  })),
+  {
+    id: 'mbx-spare',
+    email: 'spare@sim-3.test.invalid',
+    displayName: 'Spare Mailbox',
+    domainId: 'dom-3',
+    dailyCap: 30,
+    sentToday: 0,
+    totalSent: 0,
+    bouncesCount: 0,
+    bounceRate: 0,
+    recentSeedPlacements: [],
+    assignedRecipientCount: 0,
+    status: 'spare' as const,
+  },
+];
 const draft = (count = 3) => ({ name: 'Background test', subject: 'Hello', body: 'Test body', senderName: 'Demo', businessAddress: '123 Example Street',
   optOutText: 'Reply STOP', providerMode: 'simulation', sendingWindow: { start: '10:00', end: '18:00' },
+  domains: testDomains, mailboxes: testMailboxes,
   recipients: Array.from({ length: count }, (_, i) => ({ email: `test${i}@example.com` })) });
 
 async function fixture(run: (store: FileWorkspaceStore, directory: string) => Promise<void>) {
