@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BlastEngine, EngineState } from '../services/blastEngine';
+import { formatInvalidRecipientsError, validateCampaignRecipients } from '../services/recipientCleaner';
 import type { BlastDomain, BlastMailbox, Campaign, Recipient } from '../types/blast';
 import { BLAST_CONFIG } from '../config/blastConfig';
 import { launchChecks } from './domains';
@@ -34,15 +35,15 @@ export function createCampaign(workspace: Workspace, body: Record<string, unknow
   if (!simulationMode && process.env.BLAST_PROVIDER_MODE !== 'live') throw new Error('Enable live mode on the server only after Google connections and health checks are ready.');
   const inputs = body.recipients;
   if (!Array.isArray(inputs) || !inputs.length || inputs.length > BLAST_CONFIG.MAX_RECIPIENTS) throw new Error('Import 1–10,000 recipients.');
-  const seen = new Set<string>();
-  const recipients: Recipient[] = [];
-  for (const value of inputs) {
-    const email = typeof value?.email === 'string' ? value.email.trim().toLowerCase() : '';
-    if (!/^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i.test(email) || email.length > 254) throw new Error('The recipient list contains an invalid address.');
-    if (seen.has(email)) continue; seen.add(email);
-    recipients.push({ id: randomUUID(), email, name: typeof value.name === 'string' ? value.name.slice(0, 100).replace(/[\r\n]/g, '') : undefined,
-      status: workspace.suppression[email] ? 'skipped' : 'pending', ...(workspace.suppression[email] ? { skipReason: 'Previously suppressed' } : {}) });
-  }
+  const { valid: validatedRecipients, invalidEntries } = validateCampaignRecipients(inputs);
+  if (invalidEntries.length) throw new Error(formatInvalidRecipientsError(invalidEntries, 5));
+  const recipients: Recipient[] = validatedRecipients.map(({ email, name }) => ({
+    id: randomUUID(),
+    email,
+    name,
+    status: workspace.suppression[email] ? 'skipped' : 'pending',
+    ...(workspace.suppression[email] ? { skipReason: 'Previously suppressed' } : {}),
+  }));
   const selected = Array.isArray(body.mailboxIds) ? body.mailboxIds.filter((id): id is string => typeof id === 'string') : [];
   let domains: BlastDomain[]; let mailboxes: BlastMailbox[];
   if (simulationMode) {

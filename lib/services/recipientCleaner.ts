@@ -77,10 +77,15 @@ export interface ValidRecipientEntry {
   name?: string;
 }
 
+export interface ValidateEmailOptions {
+  allowUnsendableLocalParts?: boolean;
+}
+
 export function validateEmailToken(
   raw: string,
+  options?: ValidateEmailOptions,
 ): { valid: true; email: string } | { valid: false; raw: string; reason: string } {
-  const trimmed = raw.trim();
+  const trimmed = raw.replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').trim();
   if (!trimmed) {
     return { valid: false, raw, reason: 'Empty entry' };
   }
@@ -99,13 +104,29 @@ export function validateEmailToken(
     return { valid: false, raw: trimmed, reason: 'Missing @ (not an email address)' };
   }
 
-  if (lower.length > 254 || /\s/.test(lower) || lower.includes('..') || !EMAIL_REGEX.test(lower)) {
+  if (/[\s\u0000-\u001F\u007F]/.test(lower)) {
+    return { valid: false, raw: trimmed, reason: 'Contains whitespace or control characters' };
+  }
+
+  if (lower.length > 254) {
+    return { valid: false, raw: trimmed, reason: 'Address exceeds 254 characters' };
+  }
+
+  if (lower.includes('..') || !EMAIL_REGEX.test(lower)) {
     return { valid: false, raw: trimmed, reason: 'Invalid email format' };
   }
 
-  const [local, domain] = lower.split('@');
+  const atParts = lower.split('@');
+  if (atParts.length !== 2) {
+    return { valid: false, raw: trimmed, reason: 'Invalid email format' };
+  }
+  const [local, domain] = atParts;
   if (!local || !domain || local.startsWith('.') || local.endsWith('.')) {
     return { valid: false, raw: trimmed, reason: 'Invalid email format' };
+  }
+
+  if (local.length > 64) {
+    return { valid: false, raw: trimmed, reason: 'Local part exceeds 64 characters' };
   }
 
   const domainParts = domain.split('.');
@@ -114,7 +135,7 @@ export function validateEmailToken(
     return { valid: false, raw: trimmed, reason: 'Invalid email domain' };
   }
 
-  if (UNSENDABLE_LOCAL_PARTS.has(local)) {
+  if (!options?.allowUnsendableLocalParts && UNSENDABLE_LOCAL_PARTS.has(local)) {
     return { valid: false, raw: trimmed, reason: `Unsendable address (${local}@)` };
   }
 
@@ -123,6 +144,50 @@ export function validateEmailToken(
   }
 
   return { valid: true, email: lower };
+}
+
+export function formatInvalidRecipientsError(
+  invalidEntries: InvalidRecipientEntry[],
+  maxShown = 5,
+): string {
+  const shown = invalidEntries
+    .slice(0, maxShown)
+    .map((entry) => `${entry.raw || '(empty)'} (${entry.reason})`)
+    .join('; ');
+  const extra =
+    invalidEntries.length > maxShown ? ` (+${invalidEntries.length - maxShown} more)` : '';
+  return `Invalid address: ${shown}${extra}`;
+}
+
+export function validateCampaignRecipients(
+  inputs: unknown[],
+): { valid: ValidRecipientEntry[]; invalidEntries: InvalidRecipientEntry[] } {
+  const seen = new Set<string>();
+  const valid: ValidRecipientEntry[] = [];
+  const invalidEntries: InvalidRecipientEntry[] = [];
+
+  for (const value of inputs) {
+    const rawEmail =
+      typeof value === 'string'
+        ? value
+        : value && typeof value === 'object' && typeof (value as { email?: unknown }).email === 'string'
+          ? (value as { email: string }).email
+          : '';
+    const check = validateEmailToken(rawEmail);
+    if (!check.valid) {
+      invalidEntries.push({ raw: check.raw.trim() || '(empty)', reason: check.reason });
+      continue;
+    }
+    if (seen.has(check.email)) continue;
+    seen.add(check.email);
+    const rawName =
+      value && typeof value === 'object' && typeof (value as { name?: unknown }).name === 'string'
+        ? (value as { name: string }).name.slice(0, 100).replace(/[\r\n]/g, '')
+        : undefined;
+    valid.push({ email: check.email, name: rawName || undefined });
+  }
+
+  return { valid, invalidEntries };
 }
 
 /**

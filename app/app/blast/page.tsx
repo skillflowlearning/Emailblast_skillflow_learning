@@ -963,14 +963,29 @@ export default function BlastPage() {
                   onClick={() => setShowInvalidList(!showInvalidList)}
                   className="w-full px-4 py-2.5 bg-red-50/60 dark:bg-red-950/30 text-left text-xs font-semibold text-red-700 dark:text-red-300 flex items-center justify-between"
                 >
-                  <span>{invalidEntries.length} invalid {invalidEntries.length === 1 ? 'entry' : 'entries'} found (click to inspect)</span>
+                  <span>{invalidEntries.length} invalid {invalidEntries.length === 1 ? 'entry' : 'entries'} excluded (click to {showInvalidList ? 'collapse' : 'inspect all'})</span>
                   {showInvalidList ? <ChevronUp className="w-4 h-4 text-red-500" /> : <ChevronDown className="w-4 h-4 text-red-500" />}
                 </button>
+                {!showInvalidList && (
+                  <div className="px-3 py-2 bg-red-50/20 dark:bg-red-950/10 border-t border-red-200/60 dark:border-red-900/30 text-xs text-red-700 dark:text-red-300 space-y-1">
+                    {invalidEntries.slice(0, 5).map((inv, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-3">
+                        <span className="font-mono truncate">&bull; {inv.raw || '(empty)'}</span>
+                        <span className="text-[11px] text-red-500 shrink-0">{inv.reason}</span>
+                      </div>
+                    ))}
+                    {invalidEntries.length > 5 && (
+                      <div className="text-[11px] text-red-500">
+                        +{invalidEntries.length - 5} more invalid entries
+                      </div>
+                    )}
+                  </div>
+                )}
                 {showInvalidList && (
                   <div className="p-3 bg-red-50/20 dark:bg-red-950/10 max-h-40 overflow-y-auto text-xs text-red-700 dark:text-red-300 space-y-1">
                     {invalidEntries.slice(0, 50).map((inv, idx) => (
                       <div key={idx} className="flex items-center justify-between gap-3">
-                        <span className="font-mono truncate">&bull; {inv.raw}</span>
+                        <span className="font-mono truncate">&bull; {inv.raw || '(empty)'}</span>
                         <span className="text-[11px] text-red-500 shrink-0">{inv.reason}</span>
                       </div>
                     ))}

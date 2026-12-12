@@ -30,7 +30,7 @@ export function parseTestAddresses(input: unknown): string[] {
   const unique: string[] = [];
   const seen = new Set<string>();
   for (const token of rawTokens) {
-    const check = validateEmailToken(token);
+    const check = validateEmailToken(token, { allowUnsendableLocalParts: true });
     if (!check.valid) {
       throw new Error(`Invalid test email "${token}": ${check.reason}.`);
     }

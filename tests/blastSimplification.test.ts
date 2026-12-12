@@ -575,3 +575,151 @@ test('Single-mailbox campaign pauses safely on flag without losing recipients, t
     else process.env.BLAST_PROVIDER_MODE = prevMode;
   }
 });
+
+test('Shared recipient validation aligns wizard and server, supports .in/dots/plus/hidden chars, and reports up to 5 offending addresses', async () => {
+  const sample = [
+    'kshitiz@skillflowlearning.in',
+    'Ayush+test@SkillFlowLearning.IN ',
+    'admin@skillflowlearning.in\u200B',
+    'hr.contact@skillflowlearning.in',
+    'user@example.xn--p1ai',
+  ].join('\n');
+
+  const analysis = analyzeRecipients([], sample);
+  assert.equal(analysis.invalidEntries.length, 0);
+  assert.equal(analysis.duplicateCount, 0);
+  assert.deepEqual(
+    analysis.validRecipients.map((r) => r.email),
+    [
+      'kshitiz@skillflowlearning.in',
+      'ayush+test@skillflowlearning.in',
+      'admin@skillflowlearning.in',
+      'hr.contact@skillflowlearning.in',
+      'user@example.xn--p1ai',
+    ],
+  );
+
+  const ws = emptyWorkspace('owner-val');
+  const campId = createCampaign(ws, {
+    name: 'Validation Alignment',
+    subject: 'Hello',
+    body: 'Body',
+    senderName: 'SkillFlow',
+    businessAddress: '12 MG Road',
+    optOutText: 'STOP',
+    providerMode: 'simulation',
+    recipients: analysis.validRecipients,
+  });
+  assert.equal(ws.campaigns[campId].state.recipients.length, 5);
+
+  // Server names the first invalid address + reason and caps output at 5 offending addresses
+  const badInputs = [
+    { email: 'kshitiz@skillflowlearning.in' },
+    { email: 'noreply@skillflowlearning.in' },
+    { email: 'a..b@skillflowlearning.in' },
+    { email: 'missing-at-sign' },
+    { email: 'bad@domain.123' },
+    { email: 'test@na.com' },
+    { email: `${'x'.repeat(65)}@skillflowlearning.in` },
+  ];
+  assert.throws(
+    () =>
+      createCampaign(ws, {
+        name: 'Bad Recipients',
+        subject: 'Hello',
+        body: 'Body',
+        senderName: 'SkillFlow',
+        businessAddress: '12 MG Road',
+        optOutText: 'STOP',
+        providerMode: 'simulation',
+        recipients: badInputs,
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /^Invalid address: noreply@skillflowlearning\.in \(Unsendable address \(noreply@\)\)/);
+      assert.match(err.message, /a\.\.b@skillflowlearning\.in \(Invalid email format\)/);
+      assert.match(err.message, /missing-at-sign \(Missing @ \(not an email address\)\)/);
+      assert.match(err.message, /bad@domain\.123 \(Invalid email domain\)/);
+      assert.match(err.message, /test@na\.com \(Placeholder email domain\)/);
+      assert.match(err.message, /\(\+1 more\)$/);
+      assert.doesNotMatch(err.message, new RegExp('x'.repeat(65)));
+      return true;
+    },
+  );
+
+  // Test sends allow role/unsendable/own-domain addresses without blocking
+  const prevMode = process.env.BLAST_PROVIDER_MODE;
+  process.env.BLAST_PROVIDER_MODE = 'live';
+  try {
+    const store = new MemoryStore();
+    const now = Date.now();
+    await store.transact('owner-test-role', (w) => {
+      w.domains.push({
+        id: 'skillflowlearning.in',
+        name: 'skillflowlearning.in',
+        registeredDomain: 'skillflowlearning.in',
+        verificationToken: 'tok',
+        dkimSelector: 'google',
+        dailyBudget: 90,
+        status: 'active',
+        flaggedMailboxCount: 0,
+      });
+      w.connections.push({
+        id: 'sender:team@skillflowlearning.in',
+        email: 'team@skillflowlearning.in',
+        role: 'sender',
+        refreshToken: 'enc',
+        scopes: [],
+        connectedAt: now,
+      });
+      w.mailboxes.push({
+        id: 'team@skillflowlearning.in',
+        email: 'team@skillflowlearning.in',
+        connectionId: 'sender:team@skillflowlearning.in',
+        displayName: 'Team',
+        domainId: 'skillflowlearning.in',
+        dailyCap: 20,
+        sentToday: 0,
+        totalSent: 0,
+        bouncesCount: 0,
+        bounceRate: 0,
+        recentSeedPlacements: [],
+        assignedRecipientCount: 0,
+        status: 'active',
+        health: { status: 'healthy', checkedAt: now },
+      });
+    });
+
+    const sentTo: string[] = [];
+    const res = await sendTestEmails(
+      'owner-test-role',
+      {
+        toEmails: [
+          'admin@skillflowlearning.in',
+          'hr.contact@skillflowlearning.in',
+          'noreply@skillflowlearning.in',
+        ],
+        subject: 'Test',
+        content: 'Body',
+      },
+      {
+        store,
+        provider: {
+          async sendEmail(params) {
+            sentTo.push(params.toEmail);
+            return { success: true, messageId: `id-${sentTo.length}` };
+          },
+        },
+      },
+    );
+    assert.equal(res.success, true);
+    assert.deepEqual(sentTo, [
+      'admin@skillflowlearning.in',
+      'hr.contact@skillflowlearning.in',
+      'noreply@skillflowlearning.in',
+    ]);
+  } finally {
+    if (prevMode === undefined) delete process.env.BLAST_PROVIDER_MODE;
+    else process.env.BLAST_PROVIDER_MODE = prevMode;
+  }
+});
