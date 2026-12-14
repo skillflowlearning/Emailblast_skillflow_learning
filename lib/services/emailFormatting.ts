@@ -6,10 +6,19 @@
 import type { BlastMailbox } from '@/lib/types/blast';
 import { BLAST_CONFIG } from '@/lib/config/blastConfig';
 
+export type EmailImageSize = 'small' | 'medium' | 'large';
+
+export const IMAGE_SIZE_WIDTHS: Record<EmailImageSize, number> = {
+  small: 120,
+  medium: 240,
+  large: 480,
+};
+
 export type BodySegment =
   | { type: 'text'; text: string }
   | { type: 'newline' }
-  | { type: 'link'; href: string; label: string };
+  | { type: 'link'; href: string; label: string }
+  | { type: 'image'; src: string; alt: string; width: number; href?: string };
 
 export function personalizeText(text: string, name?: string): string {
   const replacement = name?.trim() || 'there';
@@ -28,6 +37,77 @@ export function normalizeUrl(rawUrl: string): string | null {
   } catch {
     return null;
   }
+}
+
+export function normalizeHttpsImageUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function unescapeHtml(input: string): string {
+  return input
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function readHtmlAttrs(tag: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const attrRegex = /\s([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  let match: RegExpExecArray | null;
+  while ((match = attrRegex.exec(tag)) !== null) {
+    const key = match[1].toLowerCase();
+    const val = unescapeHtml((match[2] ?? match[3] ?? match[4] ?? '').trim());
+    if (!(key in attrs)) attrs[key] = val;
+  }
+  return attrs;
+}
+
+function parseImageTag(tag: string): { src: string; alt: string; width: number } | null {
+  const attrs = readHtmlAttrs(tag);
+  const rawSrc = attrs.src || '';
+  const src = normalizeHttpsImageUrl(rawSrc);
+  if (!src) return null;
+  const alt = attrs.alt ?? '';
+  const rawWidth = Number.parseInt(attrs.width || '', 10);
+  const width =
+    Number.isFinite(rawWidth) && rawWidth >= 24 && rawWidth <= 1200
+      ? rawWidth
+      : IMAGE_SIZE_WIDTHS.medium;
+  return { src, alt, width };
+}
+
+export function buildEmailImageMarkup(params: {
+  src: string;
+  alt?: string;
+  size?: EmailImageSize;
+  width?: number;
+  href?: string;
+}): string {
+  const safeSrc = normalizeHttpsImageUrl(params.src);
+  if (!safeSrc) throw new Error('Enter a valid https:// image URL.');
+  const safeAlt = (params.alt || '').replace(/[<>]/g, '').trim();
+  const safeWidth =
+    typeof params.width === 'number' && Number.isFinite(params.width) && params.width >= 24 && params.width <= 1200
+      ? Math.round(params.width)
+      : IMAGE_SIZE_WIDTHS[params.size || 'medium'];
+  const imgTag = `<img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(safeAlt)}" width="${safeWidth}" style="max-width:100%;height:auto;">`;
+  if (params.href?.trim()) {
+    const safeHref = normalizeUrl(params.href);
+    if (!safeHref) throw new Error('Enter a valid link URL starting with https://, http://, or www.');
+    return `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${imgTag}</a>`;
+  }
+  return imgTag;
 }
 
 function splitTrailingUrlPunctuation(raw: string): { url: string; trailing: string } {
@@ -89,13 +169,33 @@ function pushPlainTextWithUrls(segments: BodySegment[], text: string) {
   });
 }
 
+function pushPlainTextWithImagesAndUrls(segments: BodySegment[], text: string) {
+  if (!text) return;
+  const imgRegex = /<img\b[^>]*>/gi;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = imgRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      pushPlainTextWithUrls(segments, text.slice(lastIndex, match.index));
+    }
+    const parsed = parseImageTag(match[0]);
+    if (parsed) {
+      segments.push({ type: 'image', ...parsed });
+    }
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    pushPlainTextWithUrls(segments, text.slice(lastIndex));
+  }
+}
+
 function stripTags(input: string): string {
   return input.replace(/<[^>]*>/g, '').trim();
 }
 
 /**
  * Parses a message body containing plain text, bare URLs (http://, https://, www.),
- * and/or <a href="...">label</a> tags into structured segments.
+ * <img ...> tags (https only), and/or <a href="...">...</a> tags into structured segments.
  */
 export function tokenizeEmailBody(rawBody: string): BodySegment[] {
   const segments: BodySegment[] = [];
@@ -105,21 +205,36 @@ export function tokenizeEmailBody(rawBody: string): BodySegment[] {
   let match: RegExpExecArray | null;
   while ((match = anchorRegex.exec(rawBody)) !== null) {
     if (match.index > lastIndex) {
-      pushPlainTextWithUrls(segments, rawBody.slice(lastIndex, match.index));
+      pushPlainTextWithImagesAndUrls(segments, rawBody.slice(lastIndex, match.index));
     }
-    const rawHref = (match[1] ?? match[2] ?? match[3] ?? '').trim();
-    const labelText = stripTags(match[4] || '') || rawHref;
+    const rawHref = unescapeHtml((match[1] ?? match[2] ?? match[3] ?? '').trim());
+    const innerHtml = match[4] || '';
+    const imgMatch = /<img\b[^>]*>/i.exec(innerHtml);
+    const remainingText = stripTags(innerHtml);
     const normalized = normalizeUrl(rawHref);
-    if (normalized) {
-      segments.push({ type: 'link', href: normalized, label: labelText });
-    } else if (labelText) {
-      pushPlainTextWithUrls(segments, labelText);
+
+    if (imgMatch && !remainingText) {
+      const parsedImg = parseImageTag(imgMatch[0]);
+      if (parsedImg) {
+        segments.push({
+          type: 'image',
+          ...parsedImg,
+          ...(normalized ? { href: normalized } : {}),
+        });
+      }
+    } else {
+      const labelText = remainingText || rawHref;
+      if (normalized) {
+        segments.push({ type: 'link', href: normalized, label: labelText });
+      } else if (labelText) {
+        pushPlainTextWithUrls(segments, labelText);
+      }
     }
     lastIndex = match.index + match[0].length;
   }
 
   if (lastIndex < rawBody.length) {
-    pushPlainTextWithUrls(segments, rawBody.slice(lastIndex));
+    pushPlainTextWithImagesAndUrls(segments, rawBody.slice(lastIndex));
   }
 
   return segments;
@@ -130,6 +245,11 @@ export function segmentsToPlainText(segments: BodySegment[]): string {
     .map((seg) => {
       if (seg.type === 'newline') return '\n';
       if (seg.type === 'text') return seg.text;
+      if (seg.type === 'image') {
+        const alt = seg.alt.trim();
+        if (seg.href) return alt ? `${alt} (${seg.href})` : seg.href;
+        return alt;
+      }
       const normalizedLabel = normalizeUrl(seg.label);
       if (normalizedLabel && normalizedLabel === seg.href) return seg.label;
       return `${seg.label} (${seg.href})`;
@@ -156,6 +276,16 @@ export async function segmentsToHtmlFragment(
       parts.push('<br />');
     } else if (seg.type === 'text') {
       parts.push(escapeHtml(seg.text));
+    } else if (seg.type === 'image') {
+      const imgTag = `<img src="${escapeHtml(seg.src)}" alt="${escapeHtml(seg.alt)}" width="${seg.width}" style="max-width:100%;height:auto;">`;
+      if (seg.href) {
+        const targetHref = rewriteHref ? await rewriteHref(seg.href) : seg.href;
+        parts.push(
+          `<a href="${escapeHtml(targetHref)}" target="_blank" rel="noopener noreferrer">${imgTag}</a>`,
+        );
+      } else {
+        parts.push(imgTag);
+      }
     } else {
       const targetHref = rewriteHref ? await rewriteHref(seg.href) : seg.href;
       parts.push(

@@ -20,6 +20,7 @@ import {
   Mail,
   CheckCircle2,
   Link2,
+  Image as ImageIcon,
   RefreshCw,
   Trash2,
   Calendar,
@@ -41,7 +42,7 @@ import {
 } from '@/lib/types/blast';
 import type { MailboxRecord, DomainRecord } from '@/lib/server/model';
 import type { EngineState } from '@/lib/services/blastEngine';
-import { api } from '@/lib/client/api';
+import { api, uploadForm } from '@/lib/client/api';
 import {
   analyzeRecipients,
   cleanRecipientTokens,
@@ -49,13 +50,18 @@ import {
   EMAIL_REGEX,
 } from '@/lib/services/recipientCleaner';
 import {
+  buildEmailImageMarkup,
   computeStep3Summary,
+  IMAGE_SIZE_WIDTHS,
   mailboxSentTodayCount,
+  normalizeHttpsImageUrl,
   normalizeUrl,
   personalizeText,
   todayDateInTimeZone,
   tokenizeEmailBody,
+  type EmailImageSize,
 } from '@/lib/services/emailFormatting';
+import { validateImageClientFile } from '@/lib/services/imageValidation';
 import LiveCampaignView from '@/components/blast/LiveCampaignView';
 
 const steps = [
@@ -157,6 +163,15 @@ export default function BlastPage() {
   const [linkText, setLinkText] = useState('');
   const [linkUrl, setLinkUrl] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
+  // Add logo / image inline tool
+  const [showImageBuilder, setShowImageBuilder] = useState(false);
+  const [imageUrl, setImageUrl] = useState('');
+  const [imageAlt, setImageAlt] = useState('');
+  const [imageSize, setImageSize] = useState<EmailImageSize>('medium');
+  const [imageLinkUrl, setImageLinkUrl] = useState('');
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [imageUploading, setImageUploading] = useState(false);
+  const imageFileInputRef = useRef<HTMLInputElement>(null);
   const bodyTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Step 2: Test Send to my own emails (up to 4)
@@ -453,6 +468,71 @@ export default function BlastPage() {
     setLinkText('');
     setLinkUrl('');
     setShowLinkBuilder(false);
+  };
+
+  const insertIntoBodyAtCursor = (snippet: string) => {
+    const textarea = bodyTextareaRef.current;
+    if (textarea && typeof textarea.selectionStart === 'number') {
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd ?? start;
+      setBody(body.slice(0, start) + snippet + body.slice(end));
+    } else {
+      setBody((prev) => (prev ? `${prev}\n${snippet}` : snippet));
+    }
+  };
+
+  const handleImageFileUpload = async (file: File) => {
+    setImageError(null);
+    const check = validateImageClientFile({ name: file.name, type: file.type, size: file.size });
+    if (!check.ok) {
+      setImageError(check.error);
+      return;
+    }
+    setImageUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const result = await uploadForm<{ url: string }>('/api/upload-image', formData);
+      setImageUrl(result.url);
+      if (!imageAlt.trim()) {
+        const baseName = file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
+        if (baseName) setImageAlt(baseName);
+      }
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : 'Image upload failed.');
+    } finally {
+      setImageUploading(false);
+      if (imageFileInputRef.current) imageFileInputRef.current.value = '';
+    }
+  };
+
+  const handleInsertImage = () => {
+    setImageError(null);
+    const normalizedImg = normalizeHttpsImageUrl(imageUrl);
+    if (!normalizedImg) {
+      setImageError('Enter a valid https:// image URL or upload a PNG, JPG, GIF, or WEBP image (max 1 MB).');
+      return;
+    }
+    if (imageLinkUrl.trim() && !normalizeUrl(imageLinkUrl)) {
+      setImageError('Optional link URL must start with https://, http://, or www.');
+      return;
+    }
+    try {
+      const markup = buildEmailImageMarkup({
+        src: normalizedImg,
+        alt: imageAlt,
+        size: imageSize,
+        href: imageLinkUrl.trim() || undefined,
+      });
+      insertIntoBodyAtCursor(markup);
+      setImageUrl('');
+      setImageAlt('');
+      setImageSize('medium');
+      setImageLinkUrl('');
+      setShowImageBuilder(false);
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : 'Could not insert image.');
+    }
   };
 
   const handleTestSend = async () => {
@@ -1042,20 +1122,36 @@ export default function BlastPage() {
               </div>
 
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label htmlFor="body">Email Message</Label>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setShowLinkBuilder(!showLinkBuilder);
-                      setLinkError(null);
-                    }}
-                    className="h-8 text-xs rounded-xl gap-1.5"
-                  >
-                    <Link2 className="w-3.5 h-3.5" /> Add link
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setShowLinkBuilder(!showLinkBuilder);
+                        setShowImageBuilder(false);
+                        setLinkError(null);
+                      }}
+                      className="h-8 text-xs rounded-xl gap-1.5"
+                    >
+                      <Link2 className="w-3.5 h-3.5" /> Add link
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setShowImageBuilder(!showImageBuilder);
+                        setShowLinkBuilder(false);
+                        setImageError(null);
+                      }}
+                      className="h-8 text-xs rounded-xl gap-1.5"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" /> Add logo / image
+                    </Button>
+                  </div>
                 </div>
 
                 {showLinkBuilder && (
@@ -1095,6 +1191,93 @@ export default function BlastPage() {
                         size="sm"
                         variant="ghost"
                         onClick={() => setShowLinkBuilder(false)}
+                        className="h-8 text-xs rounded-xl"
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {showImageBuilder && (
+                  <div className="p-4 rounded-2xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-900/50 space-y-3">
+                    <p className="text-xs font-semibold text-gray-800 dark:text-gray-200">
+                      Insert logo or image (public https URL or upload up to 1 MB)
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <Label htmlFor="imageUrlInput" className="text-xs">Image URL (https)</Label>
+                        <Input
+                          id="imageUrlInput"
+                          placeholder="https://example.com/logo.png"
+                          value={imageUrl}
+                          onChange={(e) => setImageUrl(e.target.value)}
+                          className="h-9 text-xs bg-white dark:bg-gray-900"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="imageFileInput" className="text-xs">Or upload file (PNG, JPG, GIF, WEBP, max 1 MB)</Label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            ref={imageFileInputRef}
+                            id="imageFileInput"
+                            type="file"
+                            accept=".png,.jpg,.jpeg,.gif,.webp,image/png,image/jpeg,image/gif,image/webp"
+                            disabled={imageUploading}
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) void handleImageFileUpload(f);
+                            }}
+                            className="text-xs file:mr-2 file:rounded-lg file:border file:border-gray-200 file:bg-white file:px-2.5 file:py-1 file:text-xs file:font-medium"
+                          />
+                        </div>
+                        {imageUploading && <p className="text-[11px] text-blue-700">Uploading image...</p>}
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="imageAltInput" className="text-xs">Alt text (used if images are blocked &amp; in plain text)</Label>
+                        <Input
+                          id="imageAltInput"
+                          placeholder="e.g. SkillFlow Learning Logo"
+                          value={imageAlt}
+                          onChange={(e) => setImageAlt(e.target.value)}
+                          className="h-9 text-xs bg-white dark:bg-gray-900"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="imageSizeSelect" className="text-xs">Size</Label>
+                        <select
+                          id="imageSizeSelect"
+                          value={imageSize}
+                          onChange={(e) => setImageSize(e.target.value as EmailImageSize)}
+                          className="w-full text-xs h-9 rounded-xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900 px-3 py-1 font-medium text-gray-900 dark:text-white focus:outline-none"
+                        >
+                          <option value="small">Small ({IMAGE_SIZE_WIDTHS.small}px)</option>
+                          <option value="medium">Medium ({IMAGE_SIZE_WIDTHS.medium}px)</option>
+                          <option value="large">Large ({IMAGE_SIZE_WIDTHS.large}px)</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="imageLinkUrlInput" className="text-xs">Optional link URL (make logo clickable &amp; tracked)</Label>
+                      <Input
+                        id="imageLinkUrlInput"
+                        placeholder="e.g. https://skillflowlearning.com"
+                        value={imageLinkUrl}
+                        onChange={(e) => setImageLinkUrl(e.target.value)}
+                        className="h-9 text-xs bg-white dark:bg-gray-900"
+                      />
+                    </div>
+                    {imageError && <p className="text-xs text-red-600">{imageError}</p>}
+                    <div className="flex items-center gap-2">
+                      <Button type="button" size="sm" disabled={imageUploading} onClick={handleInsertImage} className="h-8 text-xs rounded-xl">
+                        Insert image
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={imageUploading}
+                        onClick={() => setShowImageBuilder(false)}
                         className="h-8 text-xs rounded-xl"
                       >
                         Cancel
@@ -1171,6 +1354,26 @@ export default function BlastPage() {
                     {previewSegments.map((seg, idx) => {
                       if (seg.type === 'newline') return <br key={idx} />;
                       if (seg.type === 'text') return <span key={idx}>{seg.text}</span>;
+                      if (seg.type === 'image') {
+                        const imgEl = (
+                          <img
+                            src={seg.src}
+                            alt={seg.alt}
+                            width={seg.width}
+                            style={{ maxWidth: '100%', height: 'auto' }}
+                            className="inline-block my-1 rounded"
+                          />
+                        );
+                        return seg.href ? (
+                          <a key={idx} href={seg.href} target="_blank" rel="noopener noreferrer" className="inline-block">
+                            {imgEl}
+                          </a>
+                        ) : (
+                          <span key={idx} className="inline-block">
+                            {imgEl}
+                          </span>
+                        );
+                      }
                       return (
                         <a
                           key={idx}

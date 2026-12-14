@@ -56,6 +56,7 @@ export interface MailboxRecord extends BlastMailbox {
 export interface ConnectionRecord {
   id: string; email: string; role: 'sender' | 'seed'; refreshToken: string;
   scopes: string[]; connectedAt: number; revoked?: boolean;
+  authError?: string; authErrorAt?: number;
 }
 export interface HealthJob {
   id: string; mailboxId: string; seedEmail: string; token: string;
@@ -109,7 +110,9 @@ export interface WorkspaceStore {
 export function publicWorkspace(workspace: Workspace) {
   return {
     domains: workspace.domains, mailboxes: workspace.mailboxes,
-    connections: workspace.connections.map(({ id, email, role, connectedAt, revoked }) => ({ id, email, role, connectedAt, revoked })),
+    connections: workspace.connections.map(({ id, email, role, connectedAt, revoked, authError, authErrorAt }) => ({
+      id, email, role, connectedAt, revoked, authError, authErrorAt,
+    })),
     killSwitch: workspace.killSwitch, workerHeartbeat: workspace.workerHeartbeat,
     uncertainDeliveries: Object.values(workspace.attempts).filter((attempt) => attempt.status === 'unknown').map(({ id, mailboxId, startedAt }) => ({ id, mailboxId, startedAt })),
     healthJobs: workspace.healthJobs.map(({ id, mailboxId, seedEmail, status, stage, dueAt, attempts, queuedAt, sentAt, waitingForSeedAt, checkedAt, placementAt, passedAt, failedAt, gmailMessageId, seedMessageId, placement, error, history }) => ({

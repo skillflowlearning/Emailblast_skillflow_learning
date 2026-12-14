@@ -5,6 +5,7 @@ import { workspaceStore } from '@/lib/server/store';
 import { publicWorkspace } from '@/lib/server/model';
 import { checkDomain, newDomain } from '@/lib/server/domains';
 import { googleConfigured } from '@/lib/server/google';
+import { deleteMailbox, type DeleteMailboxResult } from '@/lib/server/mailboxes';
 import { enqueueOwner } from '@/lib/server/queue';
 import { recalculateDue } from '@/lib/server/schedule';
 import { failure } from '@/lib/server/responses';
@@ -37,6 +38,7 @@ export async function POST(request: NextRequest) {
     const owner = await requireOwner(request); const store = workspaceStore(); const body = await request.json();
     let createdHealthJobId: string | undefined;
     let recheckJobId: string | undefined;
+    let deletedMailboxResult: DeleteMailboxResult | undefined;
     if (body.action === 'review-deliveries') {
       const result = await reconcileDeliveries(owner, store);
       await enqueueOwner(owner, store).catch((err) => console.warn('[workspace] enqueueOwner failed after review:', err));
@@ -134,6 +136,11 @@ export async function POST(request: NextRequest) {
         const connection = workspace.connections.find((c) => c.id === body.id); if (!connection) throw new Error('Connection not found.');
         connection.revoked = true; connection.refreshToken = '';
         for (const mailbox of workspace.mailboxes) if (mailbox.connectionId === connection.id) { mailbox.status = 'paused'; mailbox.health = { status: 'unchecked' }; }
+      } else if (body.action === 'delete-mailbox') {
+        deletedMailboxResult = deleteMailbox(workspace, {
+          id: typeof body.id === 'string' ? body.id : undefined,
+          connectionId: typeof body.connectionId === 'string' ? body.connectionId : undefined,
+        });
       } else throw new Error('Unknown workspace action.');
       recalculateDue(workspace);
     });
@@ -155,7 +162,7 @@ export async function POST(request: NextRequest) {
       queueWarning = `Background queue unavailable (${reason}). Click Recheck result after ~2 minutes.`;
     }
 
-    return NextResponse.json({ ...publicWorkspace(await store.read(owner)), probeResult, queueWarning });
+    return NextResponse.json({ ...publicWorkspace(await store.read(owner)), probeResult, queueWarning, deletedMailboxResult });
   } catch (error) {
     console.error('[workspace] POST error:', error);
     return failure(error);

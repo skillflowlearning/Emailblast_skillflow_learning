@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import { api, getSession } from '@/lib/client/api';
 import type { DomainRecord, MailboxRecord, ProbeHistoryEntry, ProbeStage } from '@/lib/server/model';
 import { Button } from '@/components/ui/button';
@@ -31,16 +32,22 @@ interface PublicHealthJob {
 
 interface Setup {
   domains: DomainRecord[]; mailboxes: MailboxRecord[];
-  connections: { id: string; email: string; role: string; revoked?: boolean }[];
+  connections: { id: string; email: string; role: string; revoked?: boolean; authError?: string; authErrorAt?: number }[];
   workerHeartbeat?: number;
   uncertainDeliveries: { id: string; mailboxId: string; startedAt: number }[];
   healthJobs?: PublicHealthJob[];
   setup: { storage: string; googleConfigured: boolean; liveEnabled: boolean; queueConfigured: boolean; localWorker: boolean };
 }
 
+function isInvalidAuthError(message?: string): boolean {
+  if (!message) return false;
+  return /invalid_grant|invalid_client|unauthorized_client|deleted_client|authorization expired|reconnect this google|token has been expired|revoked|did not give a new login token/i.test(message);
+}
+
 type ActionResponse = Setup & {
   probeResult?: { ok: boolean; gmailMessageId?: string; placement?: string; error?: string };
   queueWarning?: string;
+  deletedMailboxResult?: { deletedEmail: string; role: 'sender' | 'seed'; movedRecipients: number; pausedCampaigns: number };
 };
 
 const STAGE_LABEL: Record<string, string> = {
@@ -59,6 +66,7 @@ export default function DomainsPage() {
   const [workspace, setWorkspace] = useState<Setup>(); const [name, setName] = useState('');
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
   const [autoRechecked, setAutoRechecked] = useState<Record<string, boolean>>({});
+  const [deleteTarget, setDeleteTarget] = useState<{ id?: string; connectionId?: string; email: string } | null>(null);
   const load = () => api<Setup>('/api/workspace').then(setWorkspace).catch((error) => setError(error.message));
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
@@ -94,6 +102,12 @@ export default function DomainsPage() {
         }
       } else if (body.action === 'clear-health') {
         setNotice('Stuck probe cleared. You can send a new health probe now.');
+      } else if (body.action === 'delete-mailbox') {
+        const info = res.deletedMailboxResult;
+        const details: string[] = [];
+        if (info?.movedRecipients) details.push(`Moved ${info.movedRecipients} pending recipient(s) to other healthy mailboxes.`);
+        if (info?.pausedCampaigns) details.push(`Paused ${info.pausedCampaigns} campaign(s) because no other healthy mailbox was available.`);
+        setNotice(`Deleted ${info?.deletedEmail || 'mailbox'}. Sent history and reports stayed.${details.length ? ` ${details.join(' ')}` : ''}`);
       } else {
         setNotice('Saved.');
       }
@@ -116,7 +130,12 @@ export default function DomainsPage() {
     void action({ action: 'recheck-health', id: dueJob.mailboxId });
   }, [workspace, busy, autoRechecked]);
 
-  const connect = async (role: string) => { await getSession(); window.location.href = `/api/google/connect?role=${role}`; };
+  const connect = async (role: string, loginHint?: string) => {
+    await getSession();
+    const params = new URLSearchParams({ role });
+    if (loginHint) params.set('login_hint', loginHint);
+    window.location.href = `/api/google/connect?${params.toString()}`;
+  };
   return <div className="max-w-4xl mx-auto space-y-6 pb-12">
     <div><h1 className="text-3xl font-bold">Domains & Google Workspace</h1><p className="text-gray-500 mt-2">Verify your sending domains, connect mailboxes, and check their health before live sending.</p></div>
     {error && <div role="alert" className="p-4 rounded-xl bg-red-50 text-red-700">{error}</div>}
@@ -147,9 +166,29 @@ export default function DomainsPage() {
         <Button variant="outline" disabled={!workspace?.setup.googleConfigured || busy} onClick={() => connect('seed')}>Connect owned seed inbox</Button>
       </div>
       {!workspace?.setup.googleConfigured && <p className="text-sm text-amber-700">Complete Google OAuth setup first. Credentials are configured on the server, never pasted here.</p>}
-      {workspace?.connections.filter((connection) => !connection.revoked).map((connection) => <div key={connection.id} className="flex items-center justify-between border rounded-xl p-3 text-sm gap-2">
-        <span>{connection.email} <Badge variant="outline">{connection.role}</Badge></span>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => action({ action: 'disconnect', id: connection.id })}>Disconnect</Button>
+      {workspace?.connections.filter((connection) => !connection.revoked).map((connection) => <div key={connection.id} className="flex flex-wrap items-center justify-between border rounded-xl p-3 text-sm gap-2">
+        <div className="space-y-0.5">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span>{connection.email}</span>
+            <Badge variant="outline">{connection.role}</Badge>
+            {connection.authError && <Badge variant="destructive">reconnect needed</Badge>}
+          </div>
+          {connection.authError && <p className="text-xs text-red-700 font-mono">{connection.authError}</p>}
+        </div>
+        <div className="flex items-center gap-2">
+          {connection.authError && (
+            <Button size="sm" variant="outline" disabled={!workspace?.setup.googleConfigured || busy} onClick={() => connect(connection.role, connection.email)}>Reconnect</Button>
+          )}
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => action({ action: 'disconnect', id: connection.id })}>Disconnect</Button>
+          <Button
+            size="sm"
+            variant="destructive"
+            disabled={busy}
+            onClick={() => setDeleteTarget({ id: connection.email, connectionId: connection.id, email: connection.email })}
+          >
+            Delete mailbox
+          </Button>
+        </div>
       </div>)}
     </CardContent></Card>
     <Card><CardHeader><CardTitle>3. Health checks & spare mailbox</CardTitle></CardHeader><CardContent className="space-y-4">
@@ -167,6 +206,9 @@ export default function DomainsPage() {
         const seedMessageId = mailbox.health?.seedMessageId || latestJob?.seedMessageId;
         const seedEmail = mailbox.health?.seedEmail || latestJob?.seedEmail;
         const isStuck = ['queued', 'sending', 'waiting'].includes(latestJob?.status || '') || mailbox.health?.status === 'checking';
+        const connection = workspace.connections.find((c) => !c.revoked && (c.id === mailbox.connectionId || c.email.toLowerCase() === mailbox.email.toLowerCase()));
+        const authInvalid = !connection || Boolean(connection.authError) || isInvalidAuthError(probeError) || isInvalidAuthError(mailbox.pauseReason) || isInvalidAuthError(mailbox.health?.detail);
+        const authErrorDetail = connection?.authError || (isInvalidAuthError(probeError) ? probeError : undefined);
         return (
           <div key={mailbox.id} className="p-4 border rounded-xl space-y-3">
             <div className="flex flex-wrap gap-2 items-center">
@@ -182,6 +224,15 @@ export default function DomainsPage() {
                 </Badge>
               )}
             </div>
+            {authInvalid && (
+              <div role="alert" className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-medium">Google login for this mailbox expired or was removed. Click Reconnect.</p>
+                  {authErrorDetail && <p className="text-xs text-red-700 mt-0.5 font-mono">{authErrorDetail}</p>}
+                </div>
+                <Button size="sm" disabled={!workspace?.setup.googleConfigured || busy} onClick={() => connect('sender', mailbox.email)}>Reconnect</Button>
+              </div>
+            )}
             {mailbox.pauseReason && (
               <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                 Auto-paused: {mailbox.pauseReason}{mailbox.pausedAt ? ` (${new Date(mailbox.pausedAt).toLocaleString()})` : ''}
@@ -221,11 +272,50 @@ export default function DomainsPage() {
               <Button size="sm" disabled={busy || !canActivate} onClick={() => action({ action: 'mailbox-status', id: mailbox.id, status: 'active' })}>Activate</Button>
               <Button size="sm" variant="outline" disabled={busy || !canActivate} onClick={() => action({ action: 'mailbox-status', id: mailbox.id, status: 'spare' })}>Keep as spare</Button>
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => action({ action: 'mailbox-status', id: mailbox.id, status: 'paused' })}>Pause</Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={busy}
+                onClick={() => setDeleteTarget({ id: mailbox.id, connectionId: mailbox.connectionId, email: mailbox.email })}
+              >
+                Delete mailbox
+              </Button>
             </div>
           </div>
         );
       })}
     </CardContent></Card>
+    <Dialog.Root open={Boolean(deleteTarget)} onOpenChange={(open) => { if (!open && !busy) setDeleteTarget(null); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50" />
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-[60] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-white dark:bg-gray-900 p-6 shadow-xl border space-y-4">
+          <Dialog.Title className="text-lg font-semibold">
+            Delete {deleteTarget?.email}?
+          </Dialog.Title>
+          <Dialog.Description className="text-sm text-gray-600 dark:text-gray-300">
+            This removes this mailbox and its saved Google login. Sent history and reports stay.
+          </Dialog.Description>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" disabled={busy} onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={busy}
+              onClick={async () => {
+                if (!deleteTarget) return;
+                const target = deleteTarget;
+                setDeleteTarget(null);
+                await action({ action: 'delete-mailbox', id: target.id, connectionId: target.connectionId });
+              }}
+            >
+              Delete mailbox
+            </Button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   </div>;
 }
 function DomainCard({ domain, busy, action }: { domain: DomainRecord; busy: boolean; action: (body: { action: string; [key: string]: unknown }) => Promise<void> }) {
