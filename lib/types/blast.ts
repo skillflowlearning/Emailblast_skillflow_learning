@@ -59,7 +59,7 @@ export interface BlastMailbox {
   email: string;
   displayName: string;
   domainId: string;
-  dailyCap: number; // Max HARD_MAX_MAILBOX_DAILY_CAP (50)
+  dailyCap: number; // Max HARD_MAX_MAILBOX_DAILY_CAP (150)
   sentToday: number;
   bouncesToday?: number;
   complaintsCount?: number;

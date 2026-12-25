@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { api, getSession } from '@/lib/client/api';
 import type { DomainRecord, MailboxRecord, ProbeHistoryEntry, ProbeStage } from '@/lib/server/model';
+import { BLAST_CONFIG } from '@/lib/config/blastConfig';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -321,12 +322,12 @@ export default function DomainsPage() {
 function DomainCard({ domain, busy, action }: { domain: DomainRecord; busy: boolean; action: (body: { action: string; [key: string]: unknown }) => Promise<void> }) {
   const [selector, setSelector] = useState(domain.dkimSelector);
   const [budget, setBudget] = useState(String(domain.dailyBudget));
-  const [maxBudget, setMaxBudget] = useState(String(domain.maxDailyBudget || 150));
+  const [maxBudget, setMaxBudget] = useState(String(domain.maxDailyBudget || BLAST_CONFIG.DOMAIN_DAILY_BUDGET_MAX));
   const [autoAdjust, setAutoAdjust] = useState(domain.autoAdjustBudget !== false);
   useEffect(() => {
     setSelector(domain.dkimSelector);
     setBudget(String(domain.dailyBudget));
-    setMaxBudget(String(domain.maxDailyBudget || 150));
+    setMaxBudget(String(domain.maxDailyBudget || BLAST_CONFIG.DOMAIN_DAILY_BUDGET_MAX));
     setAutoAdjust(domain.autoAdjustBudget !== false);
   }, [domain.dkimSelector, domain.dailyBudget, domain.maxDailyBudget, domain.autoAdjustBudget]);
   return <div className="border rounded-xl p-4 space-y-3">
@@ -336,8 +337,8 @@ function DomainCard({ domain, busy, action }: { domain: DomainRecord; busy: bool
     <p className="text-xs text-gray-500">Also configure Google Workspace MX, SPF, DKIM and DMARC. DNS verification checks records; it is not an inbox-placement guarantee.</p>
     <div className="flex gap-3 flex-wrap items-center text-sm">
       <label>DKIM selector <Input className="w-32 inline-flex ml-2" aria-label={`DKIM selector for ${domain.name}`} value={selector} onChange={(event) => setSelector(event.target.value)} /></label>
-      <label>Domain daily budget <Input className="w-24 inline-flex ml-2" type="number" min="20" max="150" aria-label={`Daily budget for ${domain.name}`} value={budget} onChange={(event) => setBudget(event.target.value)} /></label>
-      <label>Max budget <Input className="w-24 inline-flex ml-2" type="number" min="20" max="150" aria-label={`Max budget for ${domain.name}`} value={maxBudget} onChange={(event) => setMaxBudget(event.target.value)} /></label>
+      <label>Domain daily budget <Input className="w-24 inline-flex ml-2" type="number" min={BLAST_CONFIG.DOMAIN_DAILY_BUDGET_MIN} max={BLAST_CONFIG.DOMAIN_DAILY_BUDGET_MAX} aria-label={`Daily budget for ${domain.name}`} value={budget} onChange={(event) => setBudget(event.target.value)} /></label>
+      <label>Max budget <Input className="w-24 inline-flex ml-2" type="number" min={BLAST_CONFIG.DOMAIN_DAILY_BUDGET_MIN} max={BLAST_CONFIG.DOMAIN_DAILY_BUDGET_MAX} aria-label={`Max budget for ${domain.name}`} value={maxBudget} onChange={(event) => setMaxBudget(event.target.value)} /></label>
       <label className="inline-flex items-center gap-1.5 text-xs"><input type="checkbox" checked={autoAdjust} onChange={(e) => setAutoAdjust(e.target.checked)} /> Auto-adjust within max</label>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => action({ action: 'domain-settings', id: domain.id, dkimSelector: selector, dailyBudget: budget, maxDailyBudget: maxBudget, autoAdjustBudget: autoAdjust })}>Save limits</Button>
       <Button size="sm" disabled={busy} onClick={() => action({ action: 'verify-domain', id: domain.id })}>Check DNS</Button>

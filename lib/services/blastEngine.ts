@@ -87,7 +87,7 @@ export class BlastEngine {
   computeScheduleETA(recipientCount: number, mailboxes: BlastMailbox[], sendingWindowHours = 8) {
     const active = mailboxes.filter((m) => m.status === 'active');
     const totalDailyCapacity = active.reduce((sum, m) => sum + mailboxCapacity(m), 0);
-    const nextDayCapacity = active.reduce((sum, m) => sum + Math.min(m.dailyCap, 50), 0);
+    const nextDayCapacity = active.reduce((sum, m) => sum + Math.min(m.dailyCap, BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP), 0);
     const daysNeeded = recipientCount <= totalDailyCapacity ? 1
       : nextDayCapacity ? 1 + Math.ceil((recipientCount - totalDailyCapacity) / nextDayCapacity) : Infinity;
     return {
@@ -95,7 +95,7 @@ export class BlastEngine {
       etaDescription: !totalDailyCapacity ? 'No active mailbox capacity available today.' : daysNeeded === 1
         ? `${recipientCount} emails: about ${Math.max(1, Math.ceil(recipientCount / totalDailyCapacity * sendingWindowHours))} hours today (estimate, including seed capacity).`
         : `${recipientCount} emails: at least ${daysNeeded} sending days; seed probes also use daily capacity.`,
-      todayCapacities: active.map((m) => ({ mailboxId: m.id, cap: Math.min(m.dailyCap, 50), remaining: mailboxCapacity(m) })),
+      todayCapacities: active.map((m) => ({ mailboxId: m.id, cap: Math.min(m.dailyCap, BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP), remaining: mailboxCapacity(m) })),
     };
   }
 

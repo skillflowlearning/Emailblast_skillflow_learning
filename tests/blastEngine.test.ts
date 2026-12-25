@@ -150,10 +150,10 @@ test('final batch gets evaluated before campaign completion', async () => {
   assert.equal(next.campaign.status, 'completed');
 });
 
-test('engine clamps a forged daily cap to 50 and will not send beyond it', async () => {
-  const f = fixture(); f.state.mailboxes[0].dailyCap = 999; f.state.mailboxes[0].sentToday = 50;
+test('engine clamps a forged daily cap to 150 and will not send beyond it', async () => {
+  const f = fixture(); f.state.mailboxes[0].dailyCap = 999; f.state.mailboxes[0].sentToday = 150;
   const next = (await f.engine.processMailboxBatch('a', f.state)).updatedState;
-  assert.equal(f.sent.length, 0); assert.equal(next.mailboxes[0].dailyCap, 50);
+  assert.equal(f.sent.length, 0); assert.equal(next.mailboxes[0].dailyCap, 150);
 });
 
 test('paused campaign cannot be sent by manual tick', async () => {
@@ -191,11 +191,11 @@ test('cooldown blocks early resume, then restarts at 8/day with a fresh health w
   assert.deepEqual(next.mailboxes[0].recentSeedPlacements, []);
 });
 
-test('a healthy new day resets usage and ramps by 15%, without crossing 50', async () => {
-  const f = fixture(); f.state.mailboxes[0].dailyCap = 49; f.state.mailboxes[0].sentToday = 20; f.state.mailboxes[0].dailyResetDate = '2026-10-16';
+test('a healthy new day resets usage and ramps by 15%, without crossing 150', async () => {
+  const f = fixture(); f.state.mailboxes[0].dailyCap = 149; f.state.mailboxes[0].sentToday = 20; f.state.mailboxes[0].dailyResetDate = '2026-10-16';
   f.advance(24 * 3600000);
   const next = (await f.engine.processMailboxBatch('a', f.state)).updatedState;
-  assert.equal(next.mailboxes[0].dailyCap, 50); assert.equal(next.mailboxes[0].sentToday, 1);
+  assert.equal(next.mailboxes[0].dailyCap, 150); assert.equal(next.mailboxes[0].sentToday, 1);
 });
 
 test('suppressed recipients are skipped and a failed suppression lookup stops sending', async () => {

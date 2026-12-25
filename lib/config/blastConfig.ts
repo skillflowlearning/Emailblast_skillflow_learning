@@ -26,7 +26,7 @@ export const BLAST_CONFIG = {
   // Mailbox Warm-Up & Capacity Rules
   INITIAL_WARMUP_DAILY_CAP: 20, // New sender mailboxes start at 20 emails/day
   DEFAULT_MAILBOX_DAILY_CAP: 20, // Default cap when provisioning/connecting a new mailbox
-  HARD_MAX_MAILBOX_DAILY_CAP: 50, // Hard ceiling: UI and engine can NEVER exceed this per mailbox
+  HARD_MAX_MAILBOX_DAILY_CAP: 150, // Hard ceiling: UI and engine can NEVER exceed this per mailbox
   DEFAULT_RAMP_PERCENT: 25, // Gradual warm-up increase (+25% per healthy day)
   MIN_RAMP_PERCENT: 10, // Minimum configurable daily ramp percentage
   MAX_RAMP_PERCENT: 35, // Maximum configurable daily ramp percentage
@@ -36,7 +36,7 @@ export const BLAST_CONFIG = {
   // Domain Daily Budget Auto-Adjustment Rules
   DOMAIN_DAILY_BUDGET_DEFAULT: 90, // Initial domain daily budget
   DOMAIN_DAILY_BUDGET_MIN: 20, // Floor for automatic downward budget adjustment
-  DOMAIN_DAILY_BUDGET_MAX: 150, // Ceiling for domain daily budget (auto & manual)
+  DOMAIN_DAILY_BUDGET_MAX: 600, // Ceiling for domain daily budget (auto & manual)
   DOMAIN_BUDGET_RAMP_PERCENT: 25, // Auto-increase domain budget by 25% after healthy days
   DOMAIN_BUDGET_REDUCE_PERCENT: 25, // Auto-reduce domain budget by 25% when a mailbox is flagged
 

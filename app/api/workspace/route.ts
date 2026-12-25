@@ -129,7 +129,7 @@ export async function POST(request: NextRequest) {
         const domain = workspace.domains.find((d) => d.id === mailbox.domainId);
         const maxAllowed = Math.min(BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP, domain?.dailyBudget || BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP);
         const nextCap = Math.floor(Number(body.dailyCap));
-        if (!Number.isFinite(nextCap) || nextCap < 1) throw new Error('Enter a valid daily limit (1–50).');
+        if (!Number.isFinite(nextCap) || nextCap < 1) throw new Error(`Enter a valid daily limit (1–${BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP}).`);
         mailbox.dailyCap = Math.min(maxAllowed, nextCap);
         mailbox.lastControlAt = Date.now();
       } else if (body.action === 'disconnect') {

@@ -21,6 +21,9 @@ import {
   CheckCircle2,
   Link2,
   Image as ImageIcon,
+  Bold,
+  Italic,
+  Underline,
   RefreshCw,
   Trash2,
   Calendar,
@@ -59,7 +62,10 @@ import {
   personalizeText,
   todayDateInTimeZone,
   tokenizeEmailBody,
+  wrapTextSelectionWithMarker,
   type EmailImageSize,
+  type InlineMarker,
+  type InlineTextStyle,
 } from '@/lib/services/emailFormatting';
 import { validateImageClientFile } from '@/lib/services/imageValidation';
 import LiveCampaignView from '@/components/blast/LiveCampaignView';
@@ -481,6 +487,25 @@ export default function BlastPage() {
     }
   };
 
+  const applyBodyFormat = (marker: InlineMarker) => {
+    const textarea = bodyTextareaRef.current;
+    const start = textarea && typeof textarea.selectionStart === 'number' ? textarea.selectionStart : body.length;
+    const end = textarea && typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : start;
+    const { nextText, nextSelectionStart, nextSelectionEnd } = wrapTextSelectionWithMarker(
+      body,
+      start,
+      end,
+      marker,
+    );
+    setBody(nextText);
+    if (textarea) {
+      requestAnimationFrame(() => {
+        textarea.focus();
+        textarea.setSelectionRange(nextSelectionStart, nextSelectionEnd);
+      });
+    }
+  };
+
   const handleImageFileUpload = async (file: File) => {
     setImageError(null);
     const check = validateImageClientFile({ name: file.name, type: file.type, size: file.size });
@@ -588,9 +613,11 @@ export default function BlastPage() {
     totalDailyCapacity,
     remainingTodayCapacity,
     estimatedDays,
+    limitingFactor,
+    limitingMessage,
   } = useMemo(
-    () => computeStep3Summary(effectiveMailboxes, validRecipients.length, todayDate),
-    [effectiveMailboxes, validRecipients.length, todayDate],
+    () => computeStep3Summary(effectiveMailboxes, validRecipients.length, todayDate, domains),
+    [effectiveMailboxes, validRecipients.length, todayDate, domains],
   );
 
   const handleDailyCapChange = async (mailboxId: string, rawValue: number) => {
@@ -1124,7 +1151,43 @@ export default function BlastPage() {
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label htmlFor="body">Email Message</Label>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label="Bold"
+                      title="Bold (Ctrl/Cmd+B)"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyBodyFormat('**')}
+                      className="h-8 w-8 p-0 text-xs rounded-xl"
+                    >
+                      <Bold className="w-3.5 h-3.5" />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label="Italic"
+                      title="Italic (Ctrl/Cmd+I)"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyBodyFormat('*')}
+                      className="h-8 w-8 p-0 text-xs rounded-xl"
+                    >
+                      <Italic className="w-3.5 h-3.5" />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label="Underline"
+                      title="Underline (Ctrl/Cmd+U)"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyBodyFormat('__')}
+                      className="h-8 w-8 p-0 text-xs rounded-xl"
+                    >
+                      <Underline className="w-3.5 h-3.5" />
+                    </Button>
                     <Button
                       type="button"
                       size="sm"
@@ -1291,6 +1354,21 @@ export default function BlastPage() {
                   id="body"
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+                      const key = e.key.toLowerCase();
+                      if (key === 'b') {
+                        e.preventDefault();
+                        applyBodyFormat('**');
+                      } else if (key === 'i') {
+                        e.preventDefault();
+                        applyBodyFormat('*');
+                      } else if (key === 'u') {
+                        e.preventDefault();
+                        applyBodyFormat('__');
+                      }
+                    }
+                  }}
                   rows={8}
                   className="font-sans"
                 />
@@ -1352,8 +1430,15 @@ export default function BlastPage() {
                   </p>
                   <div className="text-gray-700 dark:text-gray-300 pt-2 text-xs sm:text-sm leading-relaxed break-words">
                     {previewSegments.map((seg, idx) => {
+                      const renderStyled = (style: InlineTextStyle, content: string) => {
+                        let node: React.ReactNode = content;
+                        if (style.underline) node = <u>{node}</u>;
+                        if (style.italic) node = <em>{node}</em>;
+                        if (style.bold) node = <strong>{node}</strong>;
+                        return node;
+                      };
                       if (seg.type === 'newline') return <br key={idx} />;
-                      if (seg.type === 'text') return <span key={idx}>{seg.text}</span>;
+                      if (seg.type === 'text') return <span key={idx}>{renderStyled(seg, seg.text)}</span>;
                       if (seg.type === 'image') {
                         const imgEl = (
                           <img
@@ -1382,7 +1467,7 @@ export default function BlastPage() {
                           rel="noopener noreferrer"
                           className="text-blue-600 dark:text-blue-400 underline hover:opacity-80"
                         >
-                          {seg.label}
+                          {renderStyled(seg, seg.label)}
                         </a>
                       );
                     })}
@@ -1546,6 +1631,11 @@ export default function BlastPage() {
                 Your list has <strong>{validRecipients.length}</strong> {validRecipients.length === 1 ? 'person' : 'people'}, so this will take about{' '}
                 <strong>{estimatedDays}</strong> {estimatedDays === 1 ? 'day' : 'days'}
               </p>
+              {limitingMessage && (
+                <p className={`text-xs pt-0.5 ${limitingFactor === 'domain_budget' ? 'text-amber-800 dark:text-amber-300 font-medium' : 'text-blue-900 dark:text-blue-200'}`}>
+                  {limitingMessage}
+                </p>
+              )}
               <p className="text-xs text-blue-800 dark:text-blue-300 pt-1">
                 Your daily limit increases automatically while your mailboxes stay healthy.
               </p>
@@ -1678,6 +1768,9 @@ export default function BlastPage() {
                     <div className="space-y-2">
                       <p className="text-xs font-semibold text-gray-600 dark:text-gray-400">
                         Daily sending limit per mailbox (max {BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP}/day)
+                      </p>
+                      <p className="text-xs text-amber-700 dark:text-amber-300">
+                        Jumping straight to 150 on a new mailbox can send mail to Spam. Raise it step by step.
                       </p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         {effectiveMailboxes.map((mbx) => (

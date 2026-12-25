@@ -158,7 +158,7 @@ export class BackgroundWorker {
         const campaign = saved?.state.campaign || { sendingWindow: { start: '10:00', end: '18:00', timeZone: 'Asia/Kolkata' } };
         const date = sendingDate(campaign as never, Date.now());
         const used = mailbox.dailyResetDate === date ? mailbox.sentToday : 0;
-        if (!health && used >= Math.min(50, mailbox.dailyCap)) throw blocked('Mailbox daily capacity is exhausted.');
+        if (!health && used >= Math.min(BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP, mailbox.dailyCap)) throw blocked('Mailbox daily capacity is exhausted.');
         if (!health && !simulation && domain && 'dailyBudget' in domain) {
           const capacity = domainCapacity(workspace, mailbox.domainId, date);
           if (capacity.used >= capacity.limit) throw blocked('Domain daily capacity is exhausted.');
@@ -286,7 +286,7 @@ export class BackgroundWorker {
       if (initial.campaign.status !== 'running' || (m.nextSendAt || 0) > Date.now()) return false;
       if (!simulation && !inSendingWindow(initial.campaign, Date.now())) return false;
       const date = sendingDate(initial.campaign, Date.now());
-      if (m.dailyResetDate === date && m.sentToday >= Math.min(50, m.dailyCap)) return false;
+      if (m.dailyResetDate === date && m.sentToday >= Math.min(BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP, m.dailyCap)) return false;
       const domain = workspace.domains.find((d) => d.id === m.domainId);
       if (!simulation && domain) { const capacity = domainCapacity(workspace, m.domainId, date); if (capacity.used >= capacity.limit) return false; }
       return initial.recipients.some((r) => r.mailboxId === m.id && r.status === 'pending');

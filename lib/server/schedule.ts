@@ -1,4 +1,5 @@
 import { inSendingWindow, sendingDate } from '../services/blastEngine';
+import { BLAST_CONFIG } from '../config/blastConfig';
 import type { Campaign } from '../types/blast';
 import { NEVER, Workspace } from './model';
 import { domainCapacity } from './domains';
@@ -42,7 +43,7 @@ export function recalculateDue(workspace: Workspace, now = Date.now()) {
       const date = sendingDate(state.campaign, now);
       const used = current.dailyResetDate === date ? current.sentToday : 0;
       const capacity = domainCapacity(workspace, current.domainId, date);
-      if (used >= Math.min(50, current.dailyCap) || (!state.simulationMode && domain && capacity.used >= capacity.limit)) {
+      if (used >= Math.min(BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP, current.dailyCap) || (!state.simulationMode && domain && capacity.used >= capacity.limit)) {
         campaignDue = Math.min(campaignDue, nextWindow(state.campaign, now, true)); continue;
       }
       const sendAt = Math.max(now, current.nextSendAt || 0);
