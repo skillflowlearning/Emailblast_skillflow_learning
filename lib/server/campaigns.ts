@@ -83,7 +83,8 @@ export function createCampaign(workspace: Workspace, body: Record<string, unknow
     if (parsedSchedule > now) scheduledAt = parsedSchedule;
   }
   const window = body.sendingWindow as { start?: string; end?: string; timeZone?: string } | undefined;
-  const start = window?.start || '10:00'; const end = window?.end || '18:00';
+  const start = window?.start || BLAST_CONFIG.DEFAULT_SENDING_WINDOW.start;
+  const end = window?.end || BLAST_CONFIG.DEFAULT_SENDING_WINDOW.end;
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(end) || start >= end) throw new Error('Enter a valid same-day sending window.');
   const campaign: Campaign = { id, name: text(body.name, 'Campaign name', 120), subject: text(body.subject, 'Subject', 200), body: text(body.body, 'Message', 100000),
     senderName: text(body.senderName, 'Sender name', 100), businessAddress: text(body.businessAddress, 'Business address', 500), optOutText: text(body.optOutText, 'Opt-out text', 500),

@@ -32,7 +32,7 @@ Saved campaigns use each user's connected Google OAuth accounts. The legacy dele
 ## Sending behavior
 
 - Mailbox daily cap 30, optional healthy-day ramp defaults to 15%, hard maximum 50. Seeds and health probes consume capacity.
-- Random 30–120 second gaps, batches of 10–15, then two minutes to check signals. Default 10am–6pm Asia/Kolkata. Simulation runs 60× faster.
+- Random 30–120 second gaps, batches of 10–15, then two minutes to check signals. Default 09:00–22:00 Asia/Kolkata. Simulation runs 60× faster.
 - Two spam placements among the latest three seed results pause the mailbox for 48h and put its domain on watch. Promotions is not spam.
 - Two distinct flagged mailboxes pause their domain for 72h. Only pending recipients transfer to healthy senders/spares; sent or uncertain deliveries never transfer.
 - Bounce rate above 3% after at least 50 sends pauses the mailbox. Failed signal checks cannot count as healthy.

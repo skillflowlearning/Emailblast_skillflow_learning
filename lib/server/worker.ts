@@ -155,7 +155,7 @@ export class BackgroundWorker {
           || !workspace.connections.some((c) => c.email === mailbox.email && c.role === 'sender' && !c.revoked))) throw blocked('Mailbox connection and health must be rechecked.');
         if (!health && workspace.suppression[params.toEmail.toLowerCase()]) throw blocked('Recipient is suppressed.');
         if (workspace.attempts[attemptId]) throw blocked('This delivery already has a saved attempt.');
-        const campaign = saved?.state.campaign || { sendingWindow: { start: '10:00', end: '18:00', timeZone: 'Asia/Kolkata' } };
+        const campaign = saved?.state.campaign || { sendingWindow: BLAST_CONFIG.DEFAULT_SENDING_WINDOW };
         const date = sendingDate(campaign as never, Date.now());
         const used = mailbox.dailyResetDate === date ? mailbox.sentToday : 0;
         if (!health && used >= Math.min(BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP, mailbox.dailyCap)) throw blocked('Mailbox daily capacity is exhausted.');

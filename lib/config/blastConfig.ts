@@ -42,8 +42,8 @@ export const BLAST_CONFIG = {
 
   // Sending Window
   DEFAULT_SENDING_WINDOW: {
-    start: '10:00',
-    end: '18:00',
+    start: '09:00',
+    end: '22:00',
     timeZone: 'Asia/Kolkata',
   },
 
