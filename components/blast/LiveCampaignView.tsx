@@ -28,6 +28,12 @@ import {
 import { BLAST_CONFIG } from '@/lib/config/blastConfig';
 import { EngineState, inSendingWindow, sendingDate } from '@/lib/services/blastEngine';
 import { mailboxSentTodayCount } from '@/lib/services/emailFormatting';
+import {
+  getWorkspaceResumeSummary,
+  type ResumeConnectionLike,
+} from '@/lib/services/resumeStatus';
+import { computeRecipientCounts } from '@/lib/services/campaignExport';
+import CampaignCsvDownloads from '@/components/blast/CampaignCsvDownloads';
 import { api } from '@/lib/client/api';
 
 interface LiveCampaignViewProps {
@@ -139,6 +145,8 @@ export default function LiveCampaignView({
       },
   );
   const [killSwitchActive, setKillSwitchActive] = useState(false);
+  const [connections, setConnections] = useState<ResumeConnectionLike[] | undefined>(undefined);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [requestError, setRequestError] = useState('');
   const [workerHeartbeat, setWorkerHeartbeat] = useState<number>();
   const [showDetails, setShowDetails] = useState(false);
@@ -164,7 +172,12 @@ export default function LiveCampaignView({
     if (!savedCampaignId) return;
     let cancelled = false;
     const refresh = () =>
-      api<{ state: EngineState; killSwitch: boolean; workerHeartbeat?: number }>(
+      api<{
+        state: EngineState;
+        killSwitch: boolean;
+        workerHeartbeat?: number;
+        connections?: ResumeConnectionLike[];
+      }>(
         `/api/campaigns/${savedCampaignId}`,
       )
         .then((result) => {
@@ -172,6 +185,8 @@ export default function LiveCampaignView({
             setEngineState(result.state);
             setKillSwitchActive(result.killSwitch);
             setWorkerHeartbeat(result.workerHeartbeat);
+            setConnections(result.connections);
+            setNowTick(Date.now());
           }
         })
         .catch((error) => {
@@ -213,12 +228,24 @@ export default function LiveCampaignView({
     }
   };
 
+  const recipientCounts = computeRecipientCounts(recipients);
   const totalRecipients = recipients.length;
   const sentCount = recipients.filter((r) => r.status === 'sent').length;
   const bouncedCount = recipients.filter((r) => r.status === 'bounced').length;
   const pendingCount = recipients.filter((r) => r.status === 'pending' || r.status === 'sending').length;
   const skippedCount = recipients.filter((r) => r.status === 'skipped').length;
   const progressPercent = totalRecipients > 0 ? Math.round((sentCount / totalRecipients) * 100) : 0;
+
+  const resumeSummary = getWorkspaceResumeSummary(
+    {
+      domains,
+      mailboxes,
+      connections,
+      killSwitch: killSwitchActive,
+    },
+    campaign,
+    nowTick,
+  );
 
   const todayDate = sendingDate(campaign, Date.now());
   const activeMailboxes = mailboxes.filter((m) => m.status === 'active');
@@ -355,6 +382,26 @@ export default function LiveCampaignView({
         </div>
       )}
 
+      {/* All Mailboxes Paused / Waiting Summary */}
+      {resumeSummary.allPausedOrWaiting && resumeSummary.summaryText && (
+        <div
+          role="status"
+          className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-xs sm:text-sm text-amber-900 dark:text-amber-200 space-y-1.5"
+        >
+          <p className="font-semibold flex items-center gap-2">
+            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{resumeSummary.summaryText}</span>
+          </p>
+          {resumeSummary.actionsRequired.length > 0 && (
+            <ul className="list-disc pl-6 text-xs text-amber-800 dark:text-amber-300 space-y-0.5">
+              {resumeSummary.actionsRequired.map((actionItem) => (
+                <li key={actionItem}>{actionItem}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {/* Paused Mailboxes & Plain-English Reasons */}
       {pausedMailboxes.length > 0 && (
         <Card className="rounded-3xl border-amber-200 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20">
@@ -370,32 +417,31 @@ export default function LiveCampaignView({
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2.5">
-            {pausedMailboxes.map((mbx) => (
-              <div
-                key={mbx.id}
-                className="p-3.5 rounded-2xl bg-white dark:bg-gray-900/70 border border-amber-200/70 dark:border-amber-900/40 text-xs space-y-1"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-gray-900 dark:text-white">{mbx.email}</span>
-                  <Badge variant="destructive" className="text-[11px]">Paused</Badge>
-                </div>
-                <p className="text-gray-700 dark:text-gray-300">
-                  <strong>Why:</strong> {plainPauseReason(mbx)}
-                </p>
-                {mbx.cooldownUntil && mbx.cooldownUntil > Date.now() && (
-                  <p className="text-gray-500">
-                    Will automatically run a health check after{' '}
-                    {new Date(mbx.cooldownUntil).toLocaleString([], {
-                      month: 'short',
-                      day: 'numeric',
-                      hour: 'numeric',
-                      minute: '2-digit',
-                    })}
-                    .
+            {pausedMailboxes.map((mbx) => {
+              const mbxResume = resumeSummary.byMailboxId[mbx.id];
+              return (
+                <div
+                  key={mbx.id}
+                  className="p-3.5 rounded-2xl bg-white dark:bg-gray-900/70 border border-amber-200/70 dark:border-amber-900/40 text-xs space-y-1"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-gray-900 dark:text-white">{mbx.email}</span>
+                    <Badge variant="destructive" className="text-[11px]">Paused</Badge>
+                  </div>
+                  <p className="text-gray-700 dark:text-gray-300">
+                    <strong>Why:</strong> {plainPauseReason(mbx)}
                   </p>
-                )}
-              </div>
-            ))}
+                  {mbxResume && !mbxResume.isSendingNow && (
+                    <p className="text-amber-800 dark:text-amber-300 font-medium">
+                      {mbxResume.statusText}
+                      {mbxResume.nextTimeIst && mbxResume.relativeText
+                        ? ` (${mbxResume.nextTimeIst} · ${mbxResume.relativeText})`
+                        : ''}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
           </CardContent>
         </Card>
       )}
@@ -489,6 +535,7 @@ export default function LiveCampaignView({
               mbx.status === 'active' ? 'success' : mbx.status === 'spare' ? 'secondary' : 'destructive';
             const chipText =
               mbx.status === 'active' ? 'Active' : mbx.status === 'spare' ? 'Spare' : 'Paused';
+            const mbxResume = resumeSummary.byMailboxId[mbx.id];
 
             return (
               <div
@@ -503,6 +550,14 @@ export default function LiveCampaignView({
                   {isPaused && mbx.pauseReason && (
                     <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">{mbx.pauseReason}</p>
                   )}
+                  {mbxResume && !mbxResume.isSendingNow && (
+                    <p className="text-xs text-gray-600 dark:text-gray-300 mt-1">
+                      {mbxResume.statusText}
+                      {mbxResume.nextTimeIst && mbxResume.relativeText
+                        ? ` · ${mbxResume.nextTimeIst} (${mbxResume.relativeText})`
+                        : ''}
+                    </p>
+                  )}
                 </div>
 
                 <div className="text-xs text-gray-600 dark:text-gray-300 font-medium">
@@ -513,6 +568,28 @@ export default function LiveCampaignView({
           })}
         </CardContent>
       </Card>
+
+      {/* Recipient Status & CSV Exports */}
+      {savedCampaignId && (
+        <Card className="rounded-3xl">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Recipient status &amp; CSV downloads</CardTitle>
+            <CardDescription className="text-xs">
+              Download who is still waiting, already sent, bounced, or unsubscribed.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <CampaignCsvDownloads
+              campaignId={savedCampaignId}
+              notSentCount={recipientCounts.notSent}
+              sentCount={recipientCounts.sent}
+              failedCount={recipientCounts.failed}
+              unsubscribedCount={recipientCounts.unsubscribed}
+              totalCount={recipientCounts.total}
+            />
+          </CardContent>
+        </Card>
+      )}
 
       {/* Collapsible Details & Emergency Stop */}
       <Card className="rounded-3xl">

@@ -5,6 +5,7 @@ import { BarChart3, CheckCircle2, Mail, ShieldAlert, Activity } from 'lucide-rea
 import { api } from '@/lib/client/api';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import CampaignCsvDownloads from '@/components/blast/CampaignCsvDownloads';
 
 interface CampaignReportItem {
   id: string;
@@ -21,6 +22,7 @@ interface CampaignReportItem {
   opened: number;
   clicked: number;
   unsubscribed: number;
+  suppressedOrUnsubscribed?: number;
   skipped: number;
   pending: number;
 }
@@ -140,46 +142,75 @@ export default function ReportsPage() {
               <p className="text-xs text-gray-500 mt-1">Start a campaign to see live delivery and engagement metrics here.</p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm text-left border-collapse">
-                <thead>
-                  <tr className="border-b text-xs text-gray-500">
-                    <th className="py-2 pr-3">Campaign</th>
-                    <th className="py-2 px-2">Status</th>
-                    <th className="py-2 px-2">Mode</th>
-                    <th className="py-2 px-2 text-right">Sent</th>
-                    <th className="py-2 px-2 text-right">Delivered</th>
-                    <th className="py-2 px-2 text-right">Bounced</th>
-                    <th className="py-2 px-2 text-right">Opened</th>
-                    <th className="py-2 px-2 text-right">Clicked</th>
-                    <th className="py-2 pl-2 text-right">Unsubscribed</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {data.campaigns.map((c) => (
-                    <tr key={c.id} className="text-xs">
-                      <td className="py-3 pr-3">
-                        <Link href={`/app/blast?campaign=${encodeURIComponent(c.id)}`} className="font-semibold underline">
-                          {c.name}
-                        </Link>
-                        <p className="text-gray-400 truncate max-w-[220px]">{c.subject}</p>
-                      </td>
-                      <td className="py-3 px-2">
-                        <Badge variant="outline" className="capitalize">
-                          {c.status.replace('_', ' ')}
-                        </Badge>
-                      </td>
-                      <td className="py-3 px-2 capitalize">{c.providerMode}</td>
-                      <td className="py-3 px-2 text-right font-mono">{c.sent}</td>
-                      <td className="py-3 px-2 text-right font-mono">{c.delivered}</td>
-                      <td className="py-3 px-2 text-right font-mono text-red-600">{c.bounced}</td>
-                      <td className="py-3 px-2 text-right font-mono">{c.opened}</td>
-                      <td className="py-3 px-2 text-right font-mono">{c.clicked}</td>
-                      <td className="py-3 pl-2 text-right font-mono">{c.unsubscribed}</td>
+            <div className="space-y-6">
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left border-collapse">
+                  <thead>
+                    <tr className="border-b text-xs text-gray-500">
+                      <th className="py-2 pr-3">Campaign</th>
+                      <th className="py-2 px-2">Status</th>
+                      <th className="py-2 px-2">Mode</th>
+                      <th className="py-2 px-2 text-right">Sent</th>
+                      <th className="py-2 px-2 text-right">Delivered</th>
+                      <th className="py-2 px-2 text-right">Bounced</th>
+                      <th className="py-2 px-2 text-right">Opened</th>
+                      <th className="py-2 px-2 text-right">Clicked</th>
+                      <th className="py-2 pl-2 text-right">Unsubscribed</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y">
+                    {data.campaigns.map((c) => (
+                      <tr key={c.id} className="text-xs">
+                        <td className="py-3 pr-3">
+                          <Link href={`/app/blast?campaign=${encodeURIComponent(c.id)}`} className="font-semibold underline">
+                            {c.name}
+                          </Link>
+                          <p className="text-gray-400 truncate max-w-[220px]">{c.subject}</p>
+                        </td>
+                        <td className="py-3 px-2">
+                          <Badge variant="outline" className="capitalize">
+                            {c.status.replace('_', ' ')}
+                          </Badge>
+                        </td>
+                        <td className="py-3 px-2 capitalize">{c.providerMode}</td>
+                        <td className="py-3 px-2 text-right font-mono">{c.sent}</td>
+                        <td className="py-3 px-2 text-right font-mono">{c.delivered}</td>
+                        <td className="py-3 px-2 text-right font-mono text-red-600">{c.bounced}</td>
+                        <td className="py-3 px-2 text-right font-mono">{c.opened}</td>
+                        <td className="py-3 px-2 text-right font-mono">{c.clicked}</td>
+                        <td className="py-3 pl-2 text-right font-mono">{c.unsubscribed}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="space-y-3 pt-2 border-t">
+                <p className="text-xs font-semibold text-gray-600 dark:text-gray-300">
+                  Recipient Lists &amp; CSV Downloads
+                </p>
+                {data.campaigns.map((c) => (
+                  <div key={`dl-${c.id}`} className="p-3.5 rounded-xl border space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Link href={`/app/blast?campaign=${encodeURIComponent(c.id)}`} className="text-sm font-semibold underline">
+                        {c.name}
+                      </Link>
+                      <Badge variant="outline" className="capitalize text-xs">
+                        {c.status.replace('_', ' ')}
+                      </Badge>
+                    </div>
+                    <CampaignCsvDownloads
+                      campaignId={c.id}
+                      notSentCount={c.pending}
+                      sentCount={c.delivered}
+                      failedCount={c.bounced}
+                      unsubscribedCount={c.suppressedOrUnsubscribed ?? c.unsubscribed}
+                      totalCount={c.totalRecipients}
+                      compact
+                    />
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </CardContent>

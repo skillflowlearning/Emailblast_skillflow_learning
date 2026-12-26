@@ -25,6 +25,7 @@ export async function GET(request: NextRequest) {
             /unsubscribed|stop/i.test(ws.suppression[r.email.toLowerCase()]?.reason || ''),
         ).length;
         const skipped = recipients.filter((r) => r.status === 'skipped').length;
+        const suppressedOrUnsubscribed = recipients.filter((r) => r.status === 'skipped' || Boolean(r.unsubscribedAt)).length;
         const pending = recipients.filter((r) => r.status === 'pending' || r.status === 'sending').length;
 
         return {
@@ -42,6 +43,7 @@ export async function GET(request: NextRequest) {
           opened,
           clicked,
           unsubscribed,
+          suppressedOrUnsubscribed,
           skipped,
           pending,
         };

@@ -4,6 +4,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { api, getSession } from '@/lib/client/api';
 import type { DomainRecord, MailboxRecord, ProbeHistoryEntry, ProbeStage } from '@/lib/server/model';
 import { BLAST_CONFIG } from '@/lib/config/blastConfig';
+import { getWorkspaceResumeSummary } from '@/lib/services/resumeStatus';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -34,6 +35,7 @@ interface PublicHealthJob {
 interface Setup {
   domains: DomainRecord[]; mailboxes: MailboxRecord[];
   connections: { id: string; email: string; role: string; revoked?: boolean; authError?: string; authErrorAt?: number }[];
+  killSwitch?: boolean;
   workerHeartbeat?: number;
   uncertainDeliveries: { id: string; mailboxId: string; startedAt: number }[];
   healthJobs?: PublicHealthJob[];
@@ -194,8 +196,35 @@ export default function DomainsPage() {
     </CardContent></Card>
     <Card><CardHeader><CardTitle>3. Health checks & spare mailbox</CardTitle></CardHeader><CardContent className="space-y-4">
       <p className="text-sm text-gray-500">Before activating a mailbox, we send one quick check email (&ldquo;health probe&rdquo;) to your test inbox to verify it lands in Inbox or Promotions (not Spam). You can also keep one healthy mailbox as a Spare backup.</p>
-      {!workspace?.mailboxes.length && <p className="text-sm text-gray-400">Connect your sending mailboxes to see their health here.</p>}
-      {workspace?.mailboxes.map((mailbox) => {
+      {(() => {
+        if (!workspace?.mailboxes.length) {
+          return <p className="text-sm text-gray-400">Connect your sending mailboxes to see their health here.</p>;
+        }
+        const resumeSummary = getWorkspaceResumeSummary(
+          {
+            domains: workspace.domains,
+            mailboxes: workspace.mailboxes,
+            connections: workspace.connections,
+            killSwitch: workspace.killSwitch,
+            healthJobs: workspace.healthJobs,
+          },
+          undefined,
+          Date.now(),
+        );
+        return (
+          <>
+            {resumeSummary.allPausedOrWaiting && resumeSummary.summaryText && (
+              <div role="status" className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-900 space-y-1">
+                <p className="font-semibold">{resumeSummary.summaryText}</p>
+                {resumeSummary.actionsRequired.length > 0 && (
+                  <ul className="list-disc pl-5 text-xs text-amber-800 space-y-0.5">
+                    {resumeSummary.actionsRequired.map((item) => <li key={item}>{item}</li>)}
+                  </ul>
+                )}
+              </div>
+            )}
+            {workspace.mailboxes.map((mailbox) => {
+              const mbxResume = resumeSummary.byMailboxId[mailbox.id];
         const latestJob = [...(workspace.healthJobs || [])].reverse().find((j) => j.mailboxId === mailbox.id);
         const stage = mailbox.health?.stage || latestJob?.stage || mailbox.health?.status || 'unchecked';
         const placement = mailbox.health?.placement || latestJob?.placement;
@@ -264,6 +293,14 @@ export default function DomainsPage() {
               </div>
             )}
             {mailbox.cooldownUntil && mailbox.cooldownUntil > Date.now() && <p className="text-sm text-amber-700">Cooldown until {new Date(mailbox.cooldownUntil).toLocaleString()}</p>}
+            {mbxResume && !mbxResume.isSendingNow && (
+              <p className="text-xs sm:text-sm text-gray-700 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
+                <strong>Sending status:</strong> {mbxResume.statusText}
+                {mbxResume.nextTimeIst && mbxResume.relativeText
+                  ? ` (${mbxResume.nextTimeIst} · ${mbxResume.relativeText})`
+                  : ''}
+              </p>
+            )}
             <div className="flex gap-2 flex-wrap">
               <Button size="sm" variant="outline" disabled={busy} onClick={() => action({ action: 'health', id: mailbox.id })}>Send health probe</Button>
               <Button size="sm" variant="outline" disabled={busy || !hasSentProbe} onClick={() => action({ action: 'recheck-health', id: mailbox.id })}>Recheck result</Button>
@@ -285,6 +322,9 @@ export default function DomainsPage() {
           </div>
         );
       })}
+          </>
+        );
+      })()}
     </CardContent></Card>
     <Dialog.Root open={Boolean(deleteTarget)} onOpenChange={(open) => { if (!open && !busy) setDeleteTarget(null); }}>
       <Dialog.Portal>

@@ -68,6 +68,7 @@ import {
   type InlineTextStyle,
 } from '@/lib/services/emailFormatting';
 import { validateImageClientFile } from '@/lib/services/imageValidation';
+import { getWorkspaceResumeSummary, type ResumeConnectionLike } from '@/lib/services/resumeStatus';
 import LiveCampaignView from '@/components/blast/LiveCampaignView';
 
 const steps = [
@@ -81,7 +82,8 @@ const steps = [
 type WorkspaceResponse = {
   domains: DomainRecord[];
   mailboxes: MailboxRecord[];
-  connections: { id: string; email: string; role: string; revoked?: boolean }[];
+  connections: (ResumeConnectionLike & { revoked?: boolean })[];
+  killSwitch?: boolean;
   setup: {
     storage: string;
     googleConfigured: boolean;
@@ -192,6 +194,8 @@ export default function BlastPage() {
   // ── Step 3: Real Connected Mailboxes & Settings ───────────────────────
   const [domains, setDomains] = useState<DomainRecord[]>([]);
   const [mailboxes, setMailboxes] = useState<MailboxRecord[]>([]);
+  const [connections, setConnections] = useState<ResumeConnectionLike[]>([]);
+  const [killSwitchActive, setKillSwitchActive] = useState(false);
   const [workspaceLoading, setWorkspaceLoading] = useState(true);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [liveEnabled, setLiveEnabled] = useState(true);
@@ -229,6 +233,8 @@ export default function BlastPage() {
       .then((result) => {
         setDomains(result.domains || []);
         setMailboxes(result.mailboxes || []);
+        setConnections(result.connections || []);
+        setKillSwitchActive(Boolean(result.killSwitch));
         setLiveEnabled(Boolean(result.setup?.liveEnabled));
         const activeFirst = (result.mailboxes || []).find(
           (m) => m.status === 'active' && (!m.health || m.health.status === 'healthy'),
@@ -618,6 +624,27 @@ export default function BlastPage() {
   } = useMemo(
     () => computeStep3Summary(effectiveMailboxes, validRecipients.length, todayDate, domains),
     [effectiveMailboxes, validRecipients.length, todayDate, domains],
+  );
+
+  const step3ResumeSummary = useMemo(
+    () =>
+      getWorkspaceResumeSummary(
+        {
+          domains,
+          mailboxes: effectiveMailboxes,
+          connections,
+          killSwitch: killSwitchActive,
+        },
+        {
+          status: 'running',
+          sendingWindow: {
+            start: windowStart,
+            end: windowEnd,
+            timeZone: BLAST_CONFIG.DEFAULT_SENDING_WINDOW.timeZone,
+          },
+        },
+      ),
+    [domains, effectiveMailboxes, connections, killSwitchActive, windowStart, windowEnd],
   );
 
   const handleDailyCapChange = async (mailboxId: string, rawValue: number) => {
@@ -1665,8 +1692,24 @@ export default function BlastPage() {
               <p className="text-sm text-gray-500 py-4">Loading your connected mailboxes...</p>
             ) : (
               <div className="space-y-2.5">
+                {step3ResumeSummary.allPausedOrWaiting && step3ResumeSummary.summaryText && (
+                  <div
+                    role="status"
+                    className="p-3.5 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-xs sm:text-sm text-amber-900 dark:text-amber-200 space-y-1"
+                  >
+                    <p className="font-semibold">{step3ResumeSummary.summaryText}</p>
+                    {step3ResumeSummary.actionsRequired.length > 0 && (
+                      <ul className="list-disc pl-5 text-xs text-amber-800 dark:text-amber-300 space-y-0.5">
+                        {step3ResumeSummary.actionsRequired.map((item) => (
+                          <li key={item}>{item}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
                 {effectiveMailboxes.map((mbx) => {
                   const statusInfo = getMailboxDisplayStatus(mbx, domains);
+                  const mbxResume = step3ResumeSummary.byMailboxId[mbx.id];
                   const usedToday = mailboxSentTodayCount(mbx, todayDate);
                   const cap = Math.min(BLAST_CONFIG.HARD_MAX_MAILBOX_DAILY_CAP, mbx.dailyCap);
 
@@ -1686,6 +1729,14 @@ export default function BlastPage() {
                         </div>
                         {statusInfo.reason && (
                           <p className="text-xs text-gray-500 dark:text-gray-400">{statusInfo.reason}</p>
+                        )}
+                        {mbxResume && !mbxResume.isSendingNow && (
+                          <p className="text-xs text-gray-700 dark:text-gray-200 font-medium">
+                            {mbxResume.statusText}
+                            {mbxResume.nextTimeIst && mbxResume.relativeText
+                              ? ` · ${mbxResume.nextTimeIst} (${mbxResume.relativeText})`
+                              : ''}
+                          </p>
                         )}
                       </div>
 
@@ -1915,6 +1966,13 @@ export default function BlastPage() {
                 <span className="text-gray-500">People</span>
                 <span className="font-semibold text-gray-900 dark:text-white">
                   {validRecipients.length.toLocaleString()} {validRecipients.length === 1 ? 'person' : 'people'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-gray-200 dark:border-gray-700">
+                <span className="text-gray-500">Not sent yet</span>
+                <span className="font-semibold text-gray-900 dark:text-white">
+                  {validRecipients.length.toLocaleString()} waiting to send
                 </span>
               </div>
 
